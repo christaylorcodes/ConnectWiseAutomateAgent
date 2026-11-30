@@ -15,13 +15,20 @@
         elevated and some agent folders (for example C:\Windows\Temp\_ltupdate) can inherit
         permissions that let standard users create entries inside them.
 
+        A directory (the root included) is only walked when, checked immediately before
+        descending, it is not a reparse point and is owned by SYSTEM or Administrators
+        (Test-CWAATrustedFolder). Standard users cannot delete or rename entries they do not
+        own, so they cannot swap such a directory for a junction between the check and the
+        walk. A directory that fails the check is only deleted as a single entry (which
+        succeeds only when it is empty), so its contents are left in place.
+
         Read-only attributes are cleared before deleting. All removal is best effort: an item
         that cannot be deleted is skipped and logged to the debug stream.
 
         The caller's $WhatIfPreference and $ConfirmPreference propagate automatically
         through PowerShell's preference variable mechanism.
     .NOTES
-        Version: 2.0.0
+        Version: 2.1.0
         Author: Chris Taylor
         Private function - not exported.
     #>
@@ -62,14 +69,30 @@
             }
         }
 
-        # Depth-first walk that never descends into a reparse point.
+        # Decides, immediately before descending, whether a directory may be walked. It must not be a
+        # reparse point (fresh attributes, not the cached listing) and must be owned by SYSTEM or
+        # Administrators. Standard users cannot delete or rename entries they do not own, so they
+        # cannot swap such a directory for a junction between this check and the walk. Directories
+        # that fail are only ever deleted as a single (empty) entry, never walked.
+        $canDescend = {
+            Param([System.IO.DirectoryInfo]$Directory)
+            Try { $Directory.Refresh() } Catch { return $False }
+            if ($Directory.Attributes -band $reparsePoint) { return $False }
+            if (-not (Test-CWAATrustedFolder -Path $Directory.FullName)) {
+                Write-Debug "Not descending into '$($Directory.FullName)': not owned by SYSTEM or Administrators."
+                return $False
+            }
+            return $True
+        }
+
+        # Depth-first walk that only descends into directories $canDescend allows.
         $removeFolderContent = {
             Param([System.IO.DirectoryInfo]$Directory)
             $children = @()
             Try { $children = @($Directory.GetFileSystemInfos()) }
             Catch { Write-Debug "Could not list '$($Directory.FullName)': $($_.Exception.Message)" }
             $children | ForEach-Object {
-                if (($_ -is [System.IO.DirectoryInfo]) -and -not ($_.Attributes -band $reparsePoint)) {
+                if (($_ -is [System.IO.DirectoryInfo]) -and (& $canDescend $_)) {
                     & $removeFolderContent $_
                 }
                 & $removeEntry $_
@@ -91,7 +114,7 @@
                 if ($ShowProgress) { Write-Progress -Id $folderProgressId -Activity $folderProgressActivity -Status 'Removing contents' -PercentComplete 50 }
                 $root = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
                 if ($root -is [System.IO.DirectoryInfo]) {
-                    if (-not ($root.Attributes -band $reparsePoint)) {
+                    if (& $canDescend $root) {
                         & $removeFolderContent $root
                     }
                     & $removeEntry $root

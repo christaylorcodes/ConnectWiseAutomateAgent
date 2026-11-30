@@ -246,6 +246,54 @@ Describe 'Test-CWAADownloadIntegrity' {
 
 Describe 'Remove-CWAAFolderRecursive' {
 
+    BeforeEach {
+        # Test folders are owned by the test user; ownership has its own tests (Test-CWAATrustedFolder)
+        Mock Test-CWAATrustedFolder { $true } -ModuleName 'ConnectWiseAutomateAgent'
+    }
+
+    Context 'when a subfolder is not owned by SYSTEM or Administrators' {
+        It 'does not walk into it, so its contents and the root stay in place' {
+            $root = Join-Path $env:TEMP "CWAAUntrustedTest-$([guid]::NewGuid().ToString('N'))"
+            $untrusted = Join-Path $root 'UserCreated'
+            New-Item -Path $untrusted -ItemType Directory -Force | Out-Null
+            Set-Content -Path (Join-Path $untrusted 'user.txt') -Value 'user file'
+            Set-Content -Path (Join-Path $root 'agent.txt') -Value 'agent file'
+            Mock Test-CWAATrustedFolder -ModuleName 'ConnectWiseAutomateAgent' -ParameterFilter { $Path -like '*UserCreated*' } { $false }
+
+            try {
+                InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = $root } {
+                    param($TestPath)
+                    Remove-CWAAFolderRecursive -Path $TestPath -Confirm:$false
+                }
+                Test-Path (Join-Path $untrusted 'user.txt') | Should -BeTrue
+                Test-Path (Join-Path $root 'agent.txt') | Should -BeFalse
+            }
+            finally {
+                Remove-Item -Path $root -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
+    Context 'when the root folder is not owned by SYSTEM or Administrators' {
+        It 'does not walk into it' {
+            $root = Join-Path $env:TEMP "CWAAUntrustedRoot-$([guid]::NewGuid().ToString('N'))"
+            New-Item -Path $root -ItemType Directory -Force | Out-Null
+            Set-Content -Path (Join-Path $root 'file.txt') -Value 'x'
+            Mock Test-CWAATrustedFolder { $false } -ModuleName 'ConnectWiseAutomateAgent'
+
+            try {
+                InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = $root } {
+                    param($TestPath)
+                    Remove-CWAAFolderRecursive -Path $TestPath -Confirm:$false
+                }
+                Test-Path (Join-Path $root 'file.txt') | Should -BeTrue
+            }
+            finally {
+                Remove-Item -Path $root -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
     Context 'when folder exists with nested content' {
         It 'removes the folder and all contents' {
             $result = InModuleScope 'ConnectWiseAutomateAgent' {
