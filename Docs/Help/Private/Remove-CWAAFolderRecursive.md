@@ -27,7 +27,7 @@ This approach maximizes cleanup even when some files or folders are locked by ru
 
 All removal operations use best-effort error handling (`-ErrorAction SilentlyContinue`). The caller's `$WhatIfPreference` and `$ConfirmPreference` propagate automatically through PowerShell's preference variable mechanism.
 
-Used by `Uninstall-CWAA` to remove the agent installation directory (`C:\Windows\LTSVC`) and installer temp directory (`C:\Windows\Temp\LabTech`).
+Used by `Clear-CWAAAgentFolder` (called from `Uninstall-CWAA`) to remove the agent installation directory (`C:\Windows\LTSVC`) and update staging directory (`C:\Windows\Temp\_ltupdate`), and by `Update-CWAA`.
 
 ## EXAMPLES
 

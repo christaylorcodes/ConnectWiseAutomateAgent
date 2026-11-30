@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Script helpers** for scripts run from ConnectWise Automate: `Initialize-CWAAScriptLog`, `Write-CWAAScriptLog`, `New-CWAAScriptOutput`, `ConvertTo-CWAAScriptOutput`, `Invoke-CWAAScript`, `Invoke-CWAAPwsh`, and `New-CWAARemoteMonitor`. See `Examples/ScriptHelper-*.ps1`. Output values are kept to one line (line breaks become ` / `, pipes become `/`). `Invoke-CWAAPwsh` only runs pwsh.exe from Program Files, the PowerShellCore registry install locations, or `-PwshPath`, never from PATH; it reports stderr output as `Status=Error`.
 - Aliases for the Script helpers that keep the names from the legacy `CW-Automate-ScriptHelper.ps1`: `Initialize-AutomateLogging`, `Write-AutomateLog`, `New-AutomateOutput`, `ConvertTo-AutomateOutput`, `Invoke-CWAScript`, `Invoke-LTPwsh`, and `New-CWARemoteMonitor`. Scripts that still dot-source the old helper file after importing the module will replace these names with the old definitions.
 - Event ID 4023, written by `Register-CWAAHealthCheckTask` when the scheduled task is missing right after it was created.
+- Event ID 1013, written by `Uninstall-CWAA` when it renames an agent folder it could not delete (see Changed).
 
 ### Security
 
@@ -22,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `Uninstall-CWAA` renames `C:\Windows\LTSVC` or `C:\Windows\Temp\_ltupdate` to `<name>.old-<timestamp>` when Windows will not delete it ("The directory is not empty" until a reboot). Previously the uninstall reported "Remnants of previous install still detected" and `Install-CWAA` / `Redo-CWAA` stopped. A warning and Event 1013 record the rename, the uninstall's success message and Event 1010 (as a Warning) list the renamed folders, and a later uninstall removes them. The folder is not renamed when Windows has file operations scheduled under it for the next reboot, since those would act on the new install.
 - `Register-CWAAHealthCheckTask -Force` on a task that already exists now returns `Updated = $true` (and logs "updated") instead of `Created = $true`. `Created` is only true when no task existed before.
 - `Register-CWAAHealthCheckTask` writes the task definition to a uniquely named temporary file instead of a fixed `CWAAHealthCheckTask.xml`, because the file holds the installer token.
 - Dependabot pull requests now target `develop`, the pre-commit hook (`.githooks/pre-commit`) works on Windows and runs `Invoke-QuickTest.ps1`, and `Tests/Invoke-AllTests.ps1` uses the pinned Pester in both modes and fails when the build fails.

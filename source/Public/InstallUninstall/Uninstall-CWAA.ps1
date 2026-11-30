@@ -16,7 +16,7 @@
         6. Runs the MSI uninstaller (Agent_Uninstall.msi)
         7. Runs the agent uninstaller executable (Agent_Uninstall.exe)
         8. Removes agent Windows services
-        9. Removes all agent files from the installation directory
+        9. Removes all agent files from the installation directory, renaming the folder to LTSVC.old-<timestamp> if Windows will not delete it (removed by a later uninstall, normally after a reboot)
         10. Removes all agent-related registry keys (over 30 different registry locations)
         11. Verifies the uninstall was successful
 
@@ -295,12 +295,13 @@
 
                 if ($ShowProgress) { Write-Progress -Id $progressId -Activity $progressActivity -Status 'Cleaning up files and registry' -PercentComplete 87 }
                 Write-Verbose 'Cleaning Files remaining if found.'
-                # Depth-first removal to get as much removed as possible if complete removal fails
-                @($BasePath, "${env:windir}\temp\_ltupdate") | ForEach-Object {
-                    if (Test-Path $_ -EA 0) {
-                        Remove-CWAAFolderRecursive -Path $_
-                    }
-                }
+                # Depth-first removal; a folder Windows will not delete is renamed to <name>.old-<timestamp>
+                # so a new install can use the path. Renamed folders from earlier runs are removed first.
+                $renamedFolders = @(
+                    @($BasePath, "${env:windir}\temp\_ltupdate") | ForEach-Object {
+                        Clear-CWAAAgentFolder -Path $_
+                    } | Where-Object { $_.RenamedTo } | ForEach-Object { $_.RenamedTo }
+                )
 
                 Write-Verbose 'Removing agent installation msi file.'
                 if ($PSCmdlet.ShouldProcess('Agent_Uninstall.msi', 'Remove File')) {
@@ -352,6 +353,11 @@
                 If (& $remnantsDetected) {
                     Write-Error "Remnants of previous install still detected after uninstall attempt. Please reboot and try again."
                     Write-CWAAEventLog -EventId 1011 -EntryType Warning -Message 'Remnants of previous install detected after uninstall. Reboot recommended.'
+                }
+                elseif ($renamedFolders.Count -gt 0) {
+                    $renamedList = $renamedFolders -join ', '
+                    Write-Output "Automate agent has been uninstalled. Locked folder(s) were renamed and need a reboot before they can be removed: $renamedList"
+                    Write-CWAAEventLog -EventId 1010 -EntryType Warning -Message "Agent uninstalled. Locked folder(s) renamed, reboot needed to remove them: $renamedList"
                 }
                 else {
                     Write-Output 'Automate agent has been successfully uninstalled.'

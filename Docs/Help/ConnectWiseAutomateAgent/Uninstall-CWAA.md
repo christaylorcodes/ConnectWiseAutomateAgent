@@ -4,7 +4,7 @@ external help file: ConnectWiseAutomateAgent-Help.xml
 HelpUri: https://github.com/christaylorcodes/ConnectWiseAutomateAgent
 Locale: en-US
 Module Name: ConnectWiseAutomateAgent
-ms.date: 11/10/2026
+ms.date: 11/30/2026
 PlatyPS schema version: 2024-05-01
 title: Uninstall-CWAA
 ---
@@ -54,7 +54,7 @@ Runs the agent uninstaller executable (Agent_Uninstall.exe)
 8.
 Removes agent Windows services
 9.
-Removes all agent files from the installation directory
+Removes all agent files from the installation directory, renaming the folder to LTSVC.old-<timestamp> if Windows will not delete it (removed by a later uninstall, normally after a reboot)
 10.
 Removes all agent-related registry keys (over 30 different registry locations)
 11.

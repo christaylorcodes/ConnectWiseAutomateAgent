@@ -6,7 +6,7 @@
 
 .DESCRIPTION
     Tests ConvertTo/From-CWAASecurity edge cases, Test-CWAADownloadIntegrity,
-    Remove-CWAAFolderRecursive, Resolve-CWAAServer, Wait-CWAACondition,
+    Remove-CWAAFolderRecursive, Clear-CWAAAgentFolder, Resolve-CWAAServer, Wait-CWAACondition,
     Test-CWAADotNetPrerequisite, Invoke-CWAAMsiInstaller, Test-CWAAUrlAvailable, Get-CWAARelaunchArgument, Invoke-CWAANativeRelaunch, and Expand-CWAAZipFile using Pester mocks.
 
     Supports dual-mode testing via $env:CWAA_TEST_LOAD_METHOD.
@@ -284,6 +284,195 @@ Describe 'Remove-CWAAFolderRecursive' {
                 $exists
             }
             $result | Should -Be $true
+        }
+    }
+}
+
+# -----------------------------------------------------------------------------
+
+Describe 'Clear-CWAAAgentFolder' {
+
+    BeforeEach {
+        $script:clearTestParent = Join-Path $env:TEMP "CWAAClearTest-$([guid]::NewGuid().ToString('N'))"
+        $script:clearTestPath = Join-Path $script:clearTestParent 'LTSVC'
+        New-Item -Path $script:clearTestPath -ItemType Directory -Force | Out-Null
+        Set-Content -Path (Join-Path $script:clearTestPath 'file.txt') -Value 'test'
+    }
+
+    AfterEach {
+        Remove-Item -Path $script:clearTestParent -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    Context 'when the folder can be deleted' {
+        It 'removes it and does not rename anything' {
+            $result = InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = $script:clearTestPath } {
+                param($TestPath)
+                Mock Write-CWAAEventLog {}
+                Clear-CWAAAgentFolder -Path $TestPath -Confirm:$false -WarningAction SilentlyContinue
+            }
+            Test-Path $script:clearTestPath | Should -BeFalse
+            $result.Removed | Should -BeTrue
+            $result.RenamedTo | Should -BeNullOrEmpty
+            @(Get-ChildItem $script:clearTestParent).Count | Should -Be 0
+        }
+    }
+
+    Context 'when the folder cannot be deleted' {
+        It 'renames it to NAME.old-TIMESTAMP and logs event 1013' {
+            $result = InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = $script:clearTestPath } {
+                param($TestPath)
+                Mock Remove-CWAAFolderRecursive {}
+                Mock Write-CWAAEventLog {}
+                $output = Clear-CWAAAgentFolder -Path $TestPath -Confirm:$false -WarningAction SilentlyContinue
+                Should -Invoke Remove-CWAAFolderRecursive -Times 1 -Exactly -Scope It
+                Should -Invoke Write-CWAAEventLog -Times 1 -Exactly -Scope It -ParameterFilter { $EventId -eq 1013 }
+                $output
+            }
+            Test-Path $script:clearTestPath | Should -BeFalse
+            $result.Removed | Should -BeFalse
+            $result.RenamedTo | Should -Match '\\LTSVC\.old-\d{14}$'
+            Test-Path $result.RenamedTo | Should -BeTrue
+        }
+
+        It 'renames correctly when the path has a trailing backslash' {
+            $result = InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = "$($script:clearTestPath)\" } {
+                param($TestPath)
+                Mock Remove-CWAAFolderRecursive {}
+                Mock Write-CWAAEventLog {}
+                Clear-CWAAAgentFolder -Path $TestPath -Confirm:$false -WarningAction SilentlyContinue
+            }
+            Test-Path $script:clearTestPath | Should -BeFalse
+            $result.RenamedTo | Should -Match '\\LTSVC\.old-\d{14}$'
+            Test-Path $result.RenamedTo | Should -BeTrue
+        }
+
+        It 'warns that the folder was renamed' {
+            InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = $script:clearTestPath } {
+                param($TestPath)
+                Mock Remove-CWAAFolderRecursive {}
+                Mock Write-CWAAEventLog {}
+                $null = Clear-CWAAAgentFolder -Path $TestPath -Confirm:$false -WarningAction SilentlyContinue -WarningVariable renameWarning
+                "$renameWarning" | Should -Match 'renamed it to'
+            }
+        }
+    }
+
+    Context 'when Windows has file operations scheduled under the folder for the next reboot' {
+        It 'does not rename the folder and warns to reboot (<Case>)' -TestCases @(
+            @{ Case = 'plain delete entry'; Entry = '\??\{0}\LTSvc.exe'; PathSuffix = '' }
+            @{ Case = 'replace-existing (!) entry'; Entry = '!\??\{0}\LTSvc.exe'; PathSuffix = '' }
+            @{ Case = 'path with a trailing backslash'; Entry = '\??\{0}\LTSvc.exe'; PathSuffix = '\' }
+            @{ Case = 'the folder itself'; Entry = '\??\{0}'; PathSuffix = '' }
+        ) {
+            param($Case, $Entry, $PathSuffix)
+            $pending = @(($Entry -f $script:clearTestPath), '', '\??\C:\Other\file.dll', '')
+            $result = InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = ($script:clearTestPath + $PathSuffix); Pending = $pending } {
+                param($TestPath, $Pending)
+                Mock Remove-CWAAFolderRecursive {}
+                Mock Write-CWAAEventLog {}
+                Mock Get-ItemProperty -ParameterFilter { $Name -eq 'PendingFileRenameOperations' } {
+                    New-Object PSObject -Property @{ PendingFileRenameOperations = $Pending }
+                }.GetNewClosure()
+                $output = Clear-CWAAAgentFolder -Path $TestPath -Confirm:$false -WarningAction SilentlyContinue -WarningVariable renameWarning
+                "$renameWarning" | Should -Match 'did not rename'
+                "$renameWarning" | Should -Match 'LTSvc\.exe|LTSVC'
+                "$renameWarning" | Should -Not -Match 'Other'
+                Should -Invoke Write-CWAAEventLog -Times 0 -Scope It
+                $output
+            }
+            Test-Path $script:clearTestPath | Should -BeTrue
+            $result.Removed | Should -BeFalse
+            $result.RenamedTo | Should -BeNullOrEmpty
+        }
+
+        It 'still renames when the only pending entries are elsewhere or on a look-alike path' {
+            $pending = @("\??\$($script:clearTestPath)X\file.dll", '', '\??\C:\Other\file.dll', '')
+            $result = InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = $script:clearTestPath; Pending = $pending } {
+                param($TestPath, $Pending)
+                Mock Remove-CWAAFolderRecursive {}
+                Mock Write-CWAAEventLog {}
+                Mock Get-ItemProperty -ParameterFilter { $Name -eq 'PendingFileRenameOperations' } {
+                    New-Object PSObject -Property @{ PendingFileRenameOperations = $Pending }
+                }.GetNewClosure()
+                Clear-CWAAAgentFolder -Path $TestPath -Confirm:$false -WarningAction SilentlyContinue
+            }
+            $result.RenamedTo | Should -Match '\\LTSVC\.old-\d{14}$'
+        }
+    }
+    Context 'when the rename fails' {
+        It 'warns and returns without throwing' {
+            $result = InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = $script:clearTestPath } {
+                param($TestPath)
+                Mock Remove-CWAAFolderRecursive {}
+                Mock Write-CWAAEventLog {}
+                Mock Rename-Item { throw 'Access is denied.' }
+                $output = Clear-CWAAAgentFolder -Path $TestPath -Confirm:$false -WarningAction SilentlyContinue -WarningVariable renameWarning
+                "$renameWarning" | Should -Match 'Access is denied'
+                Should -Invoke Write-CWAAEventLog -Times 0 -Scope It
+                $output
+            }
+            $result.Removed | Should -BeFalse
+            $result.RenamedTo | Should -BeNullOrEmpty
+            Test-Path $script:clearTestPath | Should -BeTrue
+        }
+    }
+
+    Context 'when the folder does not exist' {
+        It 'does nothing and reports it as removed' {
+            $result = InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = (Join-Path $script:clearTestParent 'Missing') } {
+                param($TestPath)
+                Mock Remove-CWAAFolderRecursive {}
+                Clear-CWAAAgentFolder -Path $TestPath -Confirm:$false
+                Should -Invoke Remove-CWAAFolderRecursive -Times 0 -Scope It
+            }
+            $result.Removed | Should -BeTrue
+        }
+    }
+
+    Context 'when called with -WhatIf' {
+        It 'neither deletes nor renames the folder, and does not attempt a rename' {
+            InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = $script:clearTestPath } {
+                param($TestPath)
+                Mock Write-CWAAEventLog {}
+                Mock Rename-Item {}
+                $null = Clear-CWAAAgentFolder -Path $TestPath -WhatIf -Confirm:$false
+                Should -Invoke Rename-Item -Times 0 -Scope It
+            }
+            Test-Path $script:clearTestPath | Should -BeTrue
+            @(Get-ChildItem $script:clearTestParent).Count | Should -Be 1
+        }
+    }
+
+    Context 'when folders renamed by an earlier run exist' {
+        It 'removes exact NAME.old-TIMESTAMP folders and leaves look-alikes alone' {
+            $keep = @('LTSVC.old-backup', 'LTSVCX.old-20260101120000', 'LTSVC.old-2026010112000', 'Other')
+            New-Item -Path (Join-Path $script:clearTestParent 'LTSVC.old-20260101120000') -ItemType Directory -Force | Out-Null
+            New-Item -Path (Join-Path $script:clearTestParent 'ltsvc.old-20260202120000\sub') -ItemType Directory -Force | Out-Null
+            foreach ($name in $keep) { New-Item -Path (Join-Path $script:clearTestParent $name) -ItemType Directory -Force | Out-Null }
+            Set-Content -Path (Join-Path $script:clearTestParent 'LTSVC.old-20260303120000') -Value 'a file, not a folder'
+
+            InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = $script:clearTestPath } {
+                param($TestPath)
+                Mock Write-CWAAEventLog {}
+                $null = Clear-CWAAAgentFolder -Path $TestPath -Confirm:$false -WarningAction SilentlyContinue
+            }
+
+            Test-Path (Join-Path $script:clearTestParent 'LTSVC.old-20260101120000') | Should -BeFalse
+            Test-Path (Join-Path $script:clearTestParent 'ltsvc.old-20260202120000') | Should -BeFalse
+            foreach ($name in $keep) { Test-Path (Join-Path $script:clearTestParent $name) | Should -BeTrue -Because "'$name' does not match the exact pattern" }
+            Test-Path (Join-Path $script:clearTestParent 'LTSVC.old-20260303120000') -PathType Leaf | Should -BeTrue
+        }
+
+        It 'removes them even when the agent folder itself is already gone' {
+            Remove-Item -Path $script:clearTestPath -Recurse -Force
+            New-Item -Path (Join-Path $script:clearTestParent 'LTSVC.old-20260101120000') -ItemType Directory -Force | Out-Null
+
+            InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = $script:clearTestPath } {
+                param($TestPath)
+                $null = Clear-CWAAAgentFolder -Path $TestPath -Confirm:$false
+            }
+
+            Test-Path (Join-Path $script:clearTestParent 'LTSVC.old-20260101120000') | Should -BeFalse
         }
     }
 }
