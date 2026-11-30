@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - `Uninstall-CWAA` only deletes or renames an agent folder (`LTSVC`, `_ltupdate` and their `.old-*` copies) that is not a junction or link and is owned by SYSTEM or Administrators. Standard users can create folders in `C:\Windows\Temp`, so a planted folder could otherwise steer the elevated delete.
+- Folder removal during uninstall and update no longer follows junctions or symbolic links inside the folder. A link is deleted as a link and its target is left untouched. Previously a link planted inside `C:\Windows\Temp\_ltupdate` could make the elevated cleanup delete files elsewhere.
 - `Invoke-CWAAScript -URL` only accepts `https://` URLs. TLS 1.2 is added for the download when the process setting lacks it, and the previous setting is restored afterwards.
 - `Initialize-CWAAScriptLog` refuses a log directory whose path passes through a junction or symbolic link, and creates each log file exclusively instead of appending to an existing file. The default log directory is `%windir%\LTSVC\logs`.
 - `Invoke-CWAAPwsh` never searches `PATH` for pwsh.exe (see Added). Parameter values passed with `-Parameters` are visible on the pwsh.exe command line, so do not pass secrets that way.

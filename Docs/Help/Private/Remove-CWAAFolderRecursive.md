@@ -17,15 +17,11 @@ Remove-CWAAFolderRecursive -Path <String> [-WhatIf] [-Confirm] [<CommonParameter
 ```
 
 ## DESCRIPTION
-Remove-CWAAFolderRecursive is a private helper that removes a folder using a three-pass depth-first strategy:
+Remove-CWAAFolderRecursive is a private helper that removes a folder depth-first: the contents of each subfolder are removed before the subfolder itself, and the root folder last. This maximizes cleanup even when some files are locked by running processes, which is common during agent uninstall and update operations. Standard `Remove-Item -Recurse` can fail entirely if any single file is locked; this removes everything it can and leaves only the genuinely locked items.
 
-1. **Pass 1:** Remove files inside each subfolder (leaves first)
-2. **Pass 2:** Remove subfolders sorted by path depth (deepest first)
-3. **Pass 3:** Remove the root folder itself
+**Links are never followed.** The tree is walked with .NET (`DirectoryInfo.GetFileSystemInfos`), not `Get-ChildItem -Recurse` or `Remove-Item -Recurse`. A junction or symbolic link anywhere in the tree, including the root, is deleted as a link with the non-recursive `Directory.Delete`, and its target is left untouched. The module runs elevated, and some agent folders (such as `C:\Windows\Temp\_ltupdate`) can inherit permissions that let standard users create entries inside them, so following a planted link could delete files elsewhere.
 
-This approach maximizes cleanup even when some files or folders are locked by running processes, which is common during agent uninstall and update operations. Standard `Remove-Item -Recurse` can fail entirely if any single file is locked; this strategy removes everything it can and leaves only the genuinely locked items.
-
-All removal operations use best-effort error handling (`-ErrorAction SilentlyContinue`). The caller's `$WhatIfPreference` and `$ConfirmPreference` propagate automatically through PowerShell's preference variable mechanism.
+Read-only attributes are cleared before deleting. All removal is best effort; items that cannot be deleted are skipped and logged to the debug stream. The caller's `$WhatIfPreference` and `$ConfirmPreference` propagate automatically through PowerShell's preference variable mechanism.
 
 Used by `Clear-CWAAAgentFolder` (called from `Uninstall-CWAA`) to remove the agent installation directory (`C:\Windows\LTSVC`) and update staging directory (`C:\Windows\Temp\_ltupdate`), and by `Update-CWAA`.
 

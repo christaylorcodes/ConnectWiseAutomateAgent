@@ -261,6 +261,66 @@ Describe 'Remove-CWAAFolderRecursive' {
         }
     }
 
+    Context 'when the folder contains links (junctions)' {
+
+        BeforeEach {
+            $script:linkTestRoot = Join-Path $env:TEMP "CWAALinkTest-$([guid]::NewGuid().ToString('N'))"
+            $script:linkTarget = Join-Path $script:linkTestRoot 'ProtectedTarget'
+            $script:linkFolder = Join-Path $script:linkTestRoot '_ltupdate'
+            New-Item -Path (Join-Path $script:linkTarget 'Nested') -ItemType Directory -Force | Out-Null
+            Set-Content -Path (Join-Path $script:linkTarget 'important.txt') -Value 'keep me'
+            Set-Content -Path (Join-Path $script:linkTarget 'Nested\important2.txt') -Value 'keep me too'
+            New-Item -Path (Join-Path $script:linkFolder 'Sub') -ItemType Directory -Force | Out-Null
+            Set-Content -Path (Join-Path $script:linkFolder 'Sub\agent.txt') -Value 'agent file'
+        }
+
+        AfterEach {
+            Get-ChildItem -LiteralPath $script:linkTestRoot -Recurse -Force -ErrorAction SilentlyContinue |
+                Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint } |
+                ForEach-Object { [IO.Directory]::Delete($_.FullName) }
+            Remove-Item -Path $script:linkTestRoot -Recurse -Force -ErrorAction SilentlyContinue
+        }
+
+        It 'removes a junction inside the folder without deleting the junction target' {
+            New-Item -ItemType Junction -Path (Join-Path $script:linkFolder 'Sub\Planted') -Target $script:linkTarget | Out-Null
+
+            InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = $script:linkFolder } {
+                param($TestPath)
+                Remove-CWAAFolderRecursive -Path $TestPath -Confirm:$false
+            }
+
+            Test-Path $script:linkFolder | Should -BeFalse
+            Test-Path (Join-Path $script:linkTarget 'important.txt') | Should -BeTrue
+            Test-Path (Join-Path $script:linkTarget 'Nested\important2.txt') | Should -BeTrue
+        }
+
+        It 'removes only the link when the folder itself is a junction' {
+            Remove-Item -Path $script:linkFolder -Recurse -Force
+            New-Item -ItemType Junction -Path $script:linkFolder -Target $script:linkTarget | Out-Null
+
+            InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = $script:linkFolder } {
+                param($TestPath)
+                Remove-CWAAFolderRecursive -Path $TestPath -Confirm:$false
+            }
+
+            Test-Path $script:linkFolder | Should -BeFalse
+            Test-Path (Join-Path $script:linkTarget 'important.txt') | Should -BeTrue
+            Test-Path (Join-Path $script:linkTarget 'Nested\important2.txt') | Should -BeTrue
+        }
+
+        It 'removes read-only files' {
+            $readOnlyFile = Join-Path $script:linkFolder 'Sub\agent.txt'
+            Set-ItemProperty -Path $readOnlyFile -Name IsReadOnly -Value $true
+
+            InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = $script:linkFolder } {
+                param($TestPath)
+                Remove-CWAAFolderRecursive -Path $TestPath -Confirm:$false
+            }
+
+            Test-Path $script:linkFolder | Should -BeFalse
+        }
+    }
+
     Context 'when folder does not exist' {
         It 'completes without error' {
             {
