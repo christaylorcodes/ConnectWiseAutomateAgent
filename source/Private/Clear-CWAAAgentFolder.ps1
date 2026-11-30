@@ -6,6 +6,11 @@
         Private helper used by Uninstall-CWAA for the agent install folder (LTSVC) and the
         update staging folder (_ltupdate).
 
+        Every folder is checked with Test-CWAATrustedFolder first and left alone (with a
+        warning) if it is a junction or link, or not owned by SYSTEM or Administrators.
+        Standard users can create folders in C:\Windows\Temp, so this stops a planted folder
+        from steering an elevated delete.
+
         First removes sibling folders left by an earlier run ('<name>.old-<14 digits>' exactly).
         Then calls Remove-CWAAFolderRecursive once. If the folder still exists afterwards, it is
         renamed to '<name>.old-<yyyyMMddHHmmss>' in the same parent folder. Windows can
@@ -51,11 +56,21 @@
     Get-ChildItem -LiteralPath $parentPath -Force -ErrorAction SilentlyContinue |
         Where-Object { $_.PSIsContainer -and $_.Name -match $renamedFolderPattern } |
         ForEach-Object {
-            Write-Verbose "Removing folder left by an earlier uninstall: $($_.FullName)"
-            Remove-CWAAFolderRecursive -Path $_.FullName
+            # Standard users can create folders in Windows\Temp: never delete through a planted folder or junction
+            if (Test-CWAATrustedFolder -Path $_.FullName) {
+                Write-Verbose "Removing folder left by an earlier uninstall: $($_.FullName)"
+                Remove-CWAAFolderRecursive -Path $_.FullName
+            }
+            else {
+                Write-Warning "Skipped '$($_.FullName)': it is a junction or link, or not owned by SYSTEM or Administrators."
+            }
         }
 
-    if (Test-Path -LiteralPath $Path -ErrorAction SilentlyContinue) {
+    if ((Test-Path -LiteralPath $Path -ErrorAction SilentlyContinue) -and -not (Test-CWAATrustedFolder -Path $Path)) {
+        Write-Warning "Did not delete or rename '$Path': it is a junction or link, or not owned by SYSTEM or Administrators. Check and remove it by hand."
+        $removed = $False
+    }
+    elseif (Test-Path -LiteralPath $Path -ErrorAction SilentlyContinue) {
         Remove-CWAAFolderRecursive -Path $Path
 
         if (Test-Path -LiteralPath $Path -ErrorAction SilentlyContinue) {

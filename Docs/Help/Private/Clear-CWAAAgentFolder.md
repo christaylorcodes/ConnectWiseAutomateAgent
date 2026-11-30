@@ -19,6 +19,8 @@ Clear-CWAAAgentFolder -Path <String> [-WhatIf] [-Confirm] [<CommonParameters>]
 ## DESCRIPTION
 Clear-CWAAAgentFolder is a private helper used by `Uninstall-CWAA` for the agent install folder (`C:\Windows\LTSVC`) and the update staging folder (`C:\Windows\Temp\_ltupdate`).
 
+Before deleting or renaming any folder, it calls `Test-CWAATrustedFolder`. A folder that is a junction or symbolic link, or is not owned by SYSTEM (`S-1-5-18`) or Administrators (`S-1-5-32-544`), is left alone with a warning. Standard users can create folders in `C:\Windows\Temp`, so this stops a planted `_ltupdate.old-*` folder or junction from steering an elevated delete.
+
 1. Removes sibling folders left by an earlier run. Only names matching `<name>.old-<14 digits>` exactly are touched.
 2. Calls `Remove-CWAAFolderRecursive` once on the folder.
 3. If the folder still exists, renames it to `<name>.old-<yyyyMMddHHmmss>` in the same parent folder, writes a warning, and logs Event 1013.
