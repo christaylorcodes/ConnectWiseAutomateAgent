@@ -163,9 +163,10 @@ Get-ChildItem "$env:windir\Temp\LabTech" -ErrorAction SilentlyContinue
 | --- | --- | --- |
 | "Needs to be ran as Administrator" | Not elevated | Run PowerShell as Administrator |
 | "Agent already installed" | Existing agent present | Use `-Force` or `Uninstall-CWAA` first |
-| Download integrity check failed | Corrupt/incomplete download | Check network, proxy, and firewall. Retry. |
+| Download integrity check failed / "returned an empty or incomplete" installer | The server answered but sent an empty or partial file. The download is retried 3 times first | Check the InstallerToken is valid and not expired, then network, proxy, AV and firewall. Retry. |
 | "Unable to download" | Server unreachable | Verify server URL, check `Test-CWAAServerConnectivity` |
-| MSI execution failed | .NET 3.5 missing or MSI conflict | Check `Add-WindowsFeature NET-Framework-Core` or use `-SkipDotNet` |
+| "LTService was not installed ... Last msiexec exit code: N" | MSI failed. `1618`: another install is running. `1603`: fatal MSI error. `3010`/`1641`: restart needed | Read the MSI log named in the error (under `C:\Windows\Temp\LabTech`). For 1618 wait for the other install or reboot; for 1603 check .NET 3.5 (`Add-WindowsFeature NET-Framework-Core`) or use `-SkipDotNet` |
+| "Service Failed to Install (msiexec exit code N). Retrying." | The service did not appear within 30 seconds of msiexec finishing | Usually followed by a successful retry. If every attempt fails, see the row above |
 | Server version warning | Server below v200.197 | Update the Automate server (security concern) |
 | "Remnants of previous install still detected" | `C:\Windows\LTSVC` could not be deleted ("The directory is not empty" while it looks empty). Something still holds a handle in it; waiting does not help, a reboot does | Current versions rename the folder to `LTSVC.old-<timestamp>` and carry on (warning plus Event 1013). Older versions: reboot, or rename the folder by hand, then retry |
 

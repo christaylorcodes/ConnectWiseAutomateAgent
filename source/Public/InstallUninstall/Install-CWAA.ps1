@@ -114,6 +114,7 @@
         # Snapshot error count so we can detect new errors from this function only,
         # rather than checking the global $Error collection which accumulates all session errors.
         $errorCountAtStart = $Error.Count
+        $installerDownloadFailed = $False
 
         # If a PSCredential was provided, extract the password for the deployment workflow.
         # This is the preferred secure alternative to passing -ServerPassword as plain text.
@@ -231,8 +232,14 @@
         if ($PSCmdlet.ShouldProcess($installer, 'DownloadFile')) {
             if ($ShowProgress) { Write-Progress -Id $progressId -Activity $progressActivity -Status 'Downloading agent installer' -PercentComplete 33 }
             Write-Debug "Downloading $InstallMSI from $installer"
-            $Script:LTServiceNetWebClient.DownloadFile($installer, $downloadPath)
-            if (-not (Test-CWAADownloadIntegrity -FilePath $downloadPath -FileName $InstallMSI)) { return }
+            if (-not (Invoke-CWAAInstallerDownload -Url $installer -Path $downloadPath -FileName $InstallMSI)) {
+                $installerDownloadFailed = $True
+                $failureMessage = "Could not download a complete $InstallMSI from $serverUrl after 3 attempts. See the warnings above for each attempt."
+                if ($PSCmdlet.ParameterSetName -eq 'installertoken') { $failureMessage += ' If every attempt returned an empty file, check that the InstallerToken is valid and has not expired.' }
+                Write-Error $failureMessage
+                Write-CWAAEventLog -EventId 1002 -EntryType Error -Message "Agent installation failed. $failureMessage"
+                return
+            }
         }
 
         if ($WhatIfPreference -eq $True) {
@@ -255,7 +262,7 @@
     End {
         try {
             if (-not $GoodServer) {
-                if ($WhatIfPreference -ne $True) {
+                if ($WhatIfPreference -ne $True -and -not $installerDownloadFailed) {
                     Write-Error "No valid server was reached to use for the install."
                 }
                 return
@@ -309,8 +316,11 @@
 
             Try {
                 if ($ShowProgress) { Write-Progress -Id $progressId -Activity $progressActivity -Status 'Running MSI installer' -PercentComplete 66 }
-                $installSuccess = Invoke-CWAAMsiInstaller -InstallerArguments $installerArguments
-                if (-not $installSuccess) { Return }
+                $installSuccess = Invoke-CWAAMsiInstaller -InstallerArguments $installerArguments -LogPath $curlog
+                if (-not $installSuccess) {
+                    Write-CWAAEventLog -EventId 1002 -EntryType Error -Message "Agent installation failed: LTService was not installed. Check log: $curlog"
+                    Return
+                }
 
                 if ($ShowProgress) { Write-Progress -Id $progressId -Activity $progressActivity -Status 'Waiting for services to start' -PercentComplete 77 }
                 if (($Script:LTProxy.Enabled) -eq $True) {

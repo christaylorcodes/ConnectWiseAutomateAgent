@@ -343,16 +343,21 @@
 
             if ($ShowProgress) { Write-Progress -Id $progressId -Activity $progressActivity -Status 'Verifying uninstall' -PercentComplete 100 }
             if ($WhatIfPreference -ne $True) {
-                # Post Uninstall Check: give lingering removals one 10-second grace period
-                $remnantsDetected = {
-                    (Test-Path $Script:CWAAInstallPath) -or (Test-Path "${env:windir}\temp\_ltupdate") -or (Test-Path registry::HKLM\Software\LabTech\Service) -or (Test-Path registry::HKLM\Software\WOW6432Node\Labtech\Service)
+                # Post Uninstall Check: give lingering removals one 10-second grace period.
+                # The error names each leftover so a folder that could not be renamed can be told apart from a registry key.
+                $getRemnants = {
+                    @($Script:CWAAInstallPath, "${env:windir}\temp\_ltupdate", 'registry::HKLM\Software\LabTech\Service', 'registry::HKLM\Software\WOW6432Node\Labtech\Service') |
+                        Where-Object { Test-Path $_ }
                 }
-                If (& $remnantsDetected) {
+                $remnants = @(& $getRemnants)
+                If ($remnants.Count -gt 0) {
                     Start-Sleep -Seconds 10
+                    $remnants = @(& $getRemnants)
                 }
-                If (& $remnantsDetected) {
-                    Write-Error "Remnants of previous install still detected after uninstall attempt. Please reboot and try again."
-                    Write-CWAAEventLog -EventId 1011 -EntryType Warning -Message 'Remnants of previous install detected after uninstall. Reboot recommended.'
+                If ($remnants.Count -gt 0) {
+                    $remnantList = @($remnants | ForEach-Object { $_ -replace '^registry::', '' }) -join ', '
+                    Write-Error "Remnants of previous install still detected after uninstall attempt: $remnantList. Please reboot and try again."
+                    Write-CWAAEventLog -EventId 1011 -EntryType Warning -Message "Remnants of previous install detected after uninstall: $remnantList. Reboot recommended."
                 }
                 elseif ($renamedFolders.Count -gt 0) {
                     $renamedList = $renamedFolders -join ', '

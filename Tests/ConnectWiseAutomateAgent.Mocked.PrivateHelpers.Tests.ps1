@@ -7,7 +7,7 @@
 .DESCRIPTION
     Tests ConvertTo/From-CWAASecurity edge cases, Test-CWAADownloadIntegrity,
     Remove-CWAAFolderRecursive, Clear-CWAAAgentFolder, Test-CWAATrustedFolder, Resolve-CWAAServer, Wait-CWAACondition,
-    Test-CWAADotNetPrerequisite, Invoke-CWAAMsiInstaller, Test-CWAAUrlAvailable, Get-CWAARelaunchArgument, Invoke-CWAANativeRelaunch, and Expand-CWAAZipFile using Pester mocks.
+    Test-CWAADotNetPrerequisite, Invoke-CWAAMsiInstaller, Invoke-CWAAInstallerDownload, Test-CWAAUrlAvailable, Get-CWAARelaunchArgument, Invoke-CWAANativeRelaunch, and Expand-CWAAZipFile using Pester mocks.
 
     Supports dual-mode testing via $env:CWAA_TEST_LOAD_METHOD.
 
@@ -146,6 +146,118 @@ Describe 'ConvertFrom-CWAASecurity additional edge cases' {
 # =============================================================================
 # Private Helper Functions
 # =============================================================================
+
+Describe 'Invoke-CWAAInstallerDownload' {
+
+    BeforeAll {
+        # Fake WebClient whose DownloadFile writes files of the sizes in -Sizes (KB; -1 = throw a
+        # WebException). Each call takes the next size; the last size repeats.
+        $script:NewFakeWebClient = {
+            param([int[]]$Sizes)
+            $client = New-Object PSObject
+            $client | Add-Member -MemberType NoteProperty -Name Calls -Value 0
+            $client | Add-Member -MemberType NoteProperty -Name Sizes -Value $Sizes
+            $client | Add-Member -MemberType ScriptMethod -Name DownloadFile -Value {
+                param($Url, $Path)
+                $sizes = $this.Sizes
+                $sizeKB = $sizes[[Math]::Min($this.Calls, $sizes.Count - 1)]
+                $this.Calls++
+                if ($sizeKB -lt 0) { throw (New-Object System.Net.WebException 'The remote server returned an error: (503) Server Unavailable.') }
+                [System.IO.File]::WriteAllBytes($Path, (New-Object byte[] ($sizeKB * 1024)))
+            }
+            $client
+        }
+    }
+
+    BeforeEach {
+        $script:downloadFile = Join-Path $env:TEMP "CWAADownloadTest-$([guid]::NewGuid().ToString('N')).msi"
+        $script:savedWebClient = InModuleScope 'ConnectWiseAutomateAgent' { $Script:LTServiceNetWebClient }
+    }
+
+    AfterEach {
+        Remove-Item $script:downloadFile -Force -ErrorAction SilentlyContinue
+        InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ Saved = $script:savedWebClient } {
+            param($Saved)
+            $Script:LTServiceNetWebClient = $Saved
+        }
+    }
+
+    Context 'when the first download is complete' {
+        It 'returns $true after one download' {
+            $calls = InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ Path = $script:downloadFile; Factory = $script:NewFakeWebClient } {
+                param($Path, $Factory)
+                Mock Start-Sleep {}
+                $Script:LTServiceNetWebClient = & $Factory -Sizes @(1300)
+                $ok = Invoke-CWAAInstallerDownload -Url 'https://automate.example.com/x' -Path $Path -FileName 'Agent_Install.msi'
+                [PSCustomObject]@{ Ok = $ok; Calls = $Script:LTServiceNetWebClient.Calls }
+            }
+            $calls.Ok | Should -Be $true
+            $calls.Calls | Should -Be 1
+        }
+    }
+
+    Context 'when the server returns an empty file once' {
+        It 'retries and returns $true' {
+            $calls = InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ Path = $script:downloadFile; Factory = $script:NewFakeWebClient } {
+                param($Path, $Factory)
+                Mock Start-Sleep {}
+                $Script:LTServiceNetWebClient = & $Factory -Sizes @(0, 1300)
+                $ok = Invoke-CWAAInstallerDownload -Url 'https://automate.example.com/x' -Path $Path -FileName 'Agent_Install.msi' -WarningAction SilentlyContinue
+                [PSCustomObject]@{ Ok = $ok; Calls = $Script:LTServiceNetWebClient.Calls }
+            }
+            $calls.Ok | Should -Be $true
+            $calls.Calls | Should -Be 2
+            Test-Path $script:downloadFile | Should -Be $true
+        }
+    }
+
+    Context 'when a download attempt throws' {
+        It 'retries and returns $true' {
+            $calls = InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ Path = $script:downloadFile; Factory = $script:NewFakeWebClient } {
+                param($Path, $Factory)
+                Mock Start-Sleep {}
+                $Script:LTServiceNetWebClient = & $Factory -Sizes @(-1, 1300)
+                $ok = Invoke-CWAAInstallerDownload -Url 'https://automate.example.com/x' -Path $Path -FileName 'Agent_Install.msi' -WarningAction SilentlyContinue
+                [PSCustomObject]@{ Ok = $ok; Calls = $Script:LTServiceNetWebClient.Calls }
+            }
+            $calls.Ok | Should -Be $true
+            $calls.Calls | Should -Be 2
+        }
+    }
+
+    Context 'when every download is empty' {
+        It 'returns $false after MaxAttempts and leaves no file' {
+            $calls = InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ Path = $script:downloadFile; Factory = $script:NewFakeWebClient } {
+                param($Path, $Factory)
+                Mock Start-Sleep {}
+                $Script:LTServiceNetWebClient = & $Factory -Sizes @(0)
+                $ok = Invoke-CWAAInstallerDownload -Url 'https://automate.example.com/x' -Path $Path -FileName 'Agent_Install.msi' -MaxAttempts 3 -WarningAction SilentlyContinue
+                [PSCustomObject]@{ Ok = $ok; Calls = $Script:LTServiceNetWebClient.Calls }
+            }
+            $calls.Ok | Should -Be $false
+            $calls.Calls | Should -Be 3
+            Test-Path $script:downloadFile | Should -Be $false
+        }
+    }
+
+    Context 'when every download throws' {
+        It 'returns $false without throwing and warns with the download error' {
+            $result = InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ Path = $script:downloadFile; Factory = $script:NewFakeWebClient } {
+                param($Path, $Factory)
+                Mock Start-Sleep {}
+                Mock Write-Warning {}
+                $Script:LTServiceNetWebClient = & $Factory -Sizes @(-1)
+                $ok = Invoke-CWAAInstallerDownload -Url 'https://automate.example.com/x' -Path $Path -FileName 'Agent_Install.msi' -MaxAttempts 2
+                [PSCustomObject]@{ Ok = $ok; Calls = $Script:LTServiceNetWebClient.Calls }
+            }
+            $result.Ok | Should -Be $false
+            $result.Calls | Should -Be 2
+            InModuleScope 'ConnectWiseAutomateAgent' {
+                Should -Invoke Write-Warning -Times 2 -Exactly -ParameterFilter { $Message -like '*503*' }
+            }
+        }
+    }
+}
 
 Describe 'Test-CWAADownloadIntegrity' {
 
@@ -964,9 +1076,11 @@ Describe 'Invoke-CWAAMsiInstaller' {
                 $script:msiCallCount = 0
                 Mock Start-Process {
                     $script:msiCallCount++
+                    [PSCustomObject]@{ ExitCode = 0 }
                 }
                 Mock Start-Sleep {}
-                # First call returns 0 (pre-install check), second call returns 1 (post-install)
+                Mock Wait-CWAACondition { & $Condition }
+                # First call returns nothing (pre-install check), later calls find the service
                 $script:getServiceCallCount = 0
                 Mock Get-Service {
                     $script:getServiceCallCount++
@@ -980,36 +1094,73 @@ Describe 'Invoke-CWAAMsiInstaller' {
         }
     }
 
-    Context 'when service starts on retry' {
-        It 'returns $true after retrying' {
+    Context 'when the service registers a few seconds after msiexec returns' {
+        It 'waits for the service instead of warning or rerunning msiexec' {
             $result = InModuleScope 'ConnectWiseAutomateAgent' {
-                Mock Start-Process {}
+                Mock Start-Process { [PSCustomObject]@{ ExitCode = 0 } }
                 Mock Start-Sleep {}
-                Mock Wait-CWAACondition { $false }
-                # Service not present for first 4 calls (2 attempts x 2 checks each), then present
-                $script:svcCounter = 0
-                Mock Get-Service {
-                    $script:svcCounter++
-                    if ($script:svcCounter -ge 5) {
-                        [PSCustomObject]@{ Name = 'LTService'; Status = 'Running' }
-                    }
+                Mock Write-Warning {}
+                # Service missing right after msiexec returns; the post-install poll finds it
+                Mock Wait-CWAACondition { $true }
+                Mock Get-Service {}
+                Invoke-CWAAMsiInstaller -InstallerArguments '/i "test.msi" /qn' -MaxAttempts 3 -RetryDelaySeconds 30 -Confirm:$false
+            }
+            $result | Should -Be $true
+            InModuleScope 'ConnectWiseAutomateAgent' {
+                Should -Invoke Start-Process -Times 1 -Exactly
+                Should -Invoke Write-Warning -Times 0 -Exactly
+                Should -Invoke Wait-CWAACondition -Times 1 -Exactly -ParameterFilter { $TimeoutSeconds -eq 30 }
+            }
+        }
+    }
+
+    Context 'when service starts on retry' {
+        It 'returns $true after retrying and warns with the msiexec exit code' {
+            $result = InModuleScope 'ConnectWiseAutomateAgent' {
+                Mock Start-Process { [PSCustomObject]@{ ExitCode = 1618 } }
+                Mock Start-Sleep {}
+                Mock Write-Warning {}
+                $script:pollCount = 0
+                Mock Wait-CWAACondition {
+                    $script:pollCount++
+                    $script:pollCount -ge 2
                 }
+                Mock Get-Service {}
                 Invoke-CWAAMsiInstaller -InstallerArguments '/i "test.msi" /qn' -MaxAttempts 3 -RetryDelaySeconds 1 -Confirm:$false
             }
             $result | Should -Be $true
+            InModuleScope 'ConnectWiseAutomateAgent' {
+                Should -Invoke Start-Process -Times 2 -Exactly
+                Should -Invoke Write-Warning -Times 1 -Exactly -ParameterFilter { $Message -like '*1618*another installation*' }
+            }
         }
     }
 
     Context 'when service never starts' {
         It 'returns $false after max attempts' {
             $result = InModuleScope 'ConnectWiseAutomateAgent' {
-                Mock Start-Process {}
+                Mock Start-Process { [PSCustomObject]@{ ExitCode = 1603 } }
                 Mock Start-Sleep {}
+                Mock Write-Warning {}
                 Mock Wait-CWAACondition { $false }
                 Mock Get-Service {}
                 Invoke-CWAAMsiInstaller -InstallerArguments '/i "test.msi" /qn' -MaxAttempts 2 -RetryDelaySeconds 1 -Confirm:$false -ErrorAction SilentlyContinue
             }
             $result | Should -Be $false
+        }
+
+        It 'reports the last msiexec exit code and the MSI log path' {
+            $err = InModuleScope 'ConnectWiseAutomateAgent' {
+                Mock Start-Process { [PSCustomObject]@{ ExitCode = 1603 } }
+                Mock Start-Sleep {}
+                Mock Write-Warning {}
+                Mock Wait-CWAACondition { $false }
+                Mock Get-Service {}
+                $null = Invoke-CWAAMsiInstaller -InstallerArguments '/i "test.msi" /qn' -LogPath 'C:\Windows\Temp\LabTech\Agent_Install.log' -MaxAttempts 2 -RetryDelaySeconds 1 -Confirm:$false -ErrorAction SilentlyContinue -ErrorVariable installErr
+                $installErr
+            }
+            "$err" | Should -BeLike '*1603*'
+            "$err" | Should -BeLike '*C:\Windows\Temp\LabTech\Agent_Install.log*'
         }
     }
 

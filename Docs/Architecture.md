@@ -75,9 +75,9 @@ flowchart TD
     C6 --> C10
     C7 --> C10
 
-    C9 --> C11[Test-CWAADownloadIntegrity<br/>Verify file > 1234 KB]
+    C9 --> C11[Invoke-CWAAInstallerDownload<br/>Test-CWAADownloadIntegrity: file > 1234 KB<br/>up to 3 attempts]
     C10 --> C11
-    C11 -->|Failed| C12[Remove corrupt file, abort]
+    C11 -->|All attempts failed| C12[Remove corrupt file,<br/>Write-Error + Event 1002, abort]
     C11 -->|Passed| D
 
     D[End Block] --> D1{Previous install detected?}
@@ -86,8 +86,8 @@ flowchart TD
     D2 --> D3
     D3 --> D4[Resolve TrayPort 42000-42009]
     D4 --> D5[Build MSI arguments:<br/>SERVERADDRESS, SERVERPASS/TOKEN,<br/>LOCATION, TRAYPORT]
-    D5 --> D6[Execute msiexec /i — up to 3 attempts]
-    D6 -->|All attempts failed| D7[Write-Error, log event]
+    D5 --> D6[Invoke-CWAAMsiInstaller: msiexec /i,<br/>wait up to 30s for LTService — up to 3 attempts]
+    D6 -->|All attempts failed| D7[Write-Error with msiexec exit code<br/>and MSI log path, Event 1002]
     D6 -->|Success| D8{Proxy configured?}
     D8 -->|Yes| D9[Wait for LTService running<br/>then Set-CWAAProxy]
     D8 -->|No| D10[Wait for agent registration<br/>poll every 2s, up to 120s]
