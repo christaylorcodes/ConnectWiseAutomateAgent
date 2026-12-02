@@ -531,6 +531,30 @@ Describe 'Clear-CWAAAgentFolder' {
         }
     }
 
+    Context 'when the first delete fails and the retry succeeds' {
+        It 'waits the configured delay, removes the folder and does not rename it' {
+            $result = InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = $script:clearTestPath } {
+                param($TestPath)
+                $script:clearTestRemoveCalls = 0
+                Mock Remove-CWAAFolderRecursive {
+                    $script:clearTestRemoveCalls++
+                    if ($script:clearTestRemoveCalls -ge 2) { Remove-Item -LiteralPath $Path -Recurse -Force }
+                }
+                Mock Write-CWAAEventLog {}
+                Mock Start-Sleep {}
+                $output = Clear-CWAAAgentFolder -Path $TestPath -Confirm:$false -WarningAction SilentlyContinue
+                Should -Invoke Remove-CWAAFolderRecursive -Times 2 -Exactly -Scope It
+                Should -Invoke Start-Sleep -Times 1 -Exactly -Scope It -ParameterFilter { $Seconds -eq $Script:CWAAFolderRemoveRetryDelaySeconds }
+                Should -Invoke Write-CWAAEventLog -Times 0 -Scope It
+                $output
+            }
+            Test-Path $script:clearTestPath | Should -BeFalse
+            $result.Removed | Should -BeTrue
+            $result.RenamedTo | Should -BeNullOrEmpty
+            @(Get-ChildItem $script:clearTestParent).Count | Should -Be 0
+        }
+    }
+
     Context 'when Windows has file operations scheduled under the folder for the next reboot' {
         It 'does not rename the folder and warns to reboot (<Case>)' -TestCases @(
             @{ Case = 'plain delete entry'; Entry = '\??\{0}\LTSvc.exe'; PathSuffix = '' }
@@ -631,8 +655,10 @@ Describe 'Clear-CWAAAgentFolder' {
                 param($TestPath)
                 Mock Write-CWAAEventLog {}
                 Mock Rename-Item {}
+                Mock Start-Sleep {}
                 $null = Clear-CWAAAgentFolder -Path $TestPath -WhatIf -Confirm:$false
                 Should -Invoke Rename-Item -Times 0 -Scope It
+                Should -Invoke Start-Sleep -Times 0 -Scope It
             }
             Test-Path $script:clearTestPath | Should -BeTrue
             @(Get-ChildItem $script:clearTestParent).Count | Should -Be 1

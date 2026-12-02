@@ -174,7 +174,7 @@ Get-ChildItem "$env:windir\Temp\LabTech" -ErrorAction SilentlyContinue
 
 When `Uninstall-CWAA` cannot delete `C:\Windows\LTSVC` or `C:\Windows\Temp\_ltupdate`, it renames the folder to `<name>.old-<yyyyMMddHHmmss>` so a new install can use the original path. It writes a warning and Event 1013. The next `Uninstall-CWAA` (which `Redo-CWAA` and an `Install-CWAA` over leftovers also run) removes these folders once a reboot has released them; you can also delete them by hand after a reboot.
 
-The folder is **not** renamed when Windows has file operations scheduled under it for the next reboot (`PendingFileRenameOperations`), because those are stored by path and would act on the new install's files. The warning says "did not rename" and lists them; the uninstall then reports remnants. Reboot, which runs those operations and clears the folder, then retry.
+The folder is **not** renamed when Windows has file operations scheduled under it for the next reboot (`PendingFileRenameOperations` or `PendingFileRenameOperations2`), because those are stored by path and would act on the new install's files. The warning says "did not rename" and lists them; the uninstall then reports remnants. Reboot, which runs those operations and clears the folder, then retry.
 
 `Uninstall-CWAA` still reports the uninstall as done after a rename, but the message and Event 1010 (logged as a Warning) list the renamed folders that need a reboot.
 

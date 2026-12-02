@@ -348,7 +348,7 @@
                 $getRemnants = {
                     # $BasePath is the folder the cleanup above acted on; the registry can point it away from the default
                     @($BasePath, $Script:CWAAInstallPath, $Script:CWAAUpdateTempPath, 'registry::HKLM\Software\LabTech\Service', 'registry::HKLM\Software\WOW6432Node\Labtech\Service') |
-                        Select-Object -Unique | Where-Object { Test-Path $_ }
+                        ForEach-Object { $_.TrimEnd('\') } | Sort-Object -Unique | Where-Object { Test-Path $_ }
                 }
                 $remnants = @(& $getRemnants)
                 If ($remnants.Count -gt 0) {
