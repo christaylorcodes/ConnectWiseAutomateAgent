@@ -63,7 +63,7 @@
         [string]$Server,
 
         [Parameter(ParameterSetName = 'Install', Mandatory = $True, ValueFromPipelineByPropertyName = $true)]
-        [ValidateRange(1, [int]::MaxValue)]
+        [ValidateRange(1, 2147483647)]
         [int]$LocationID,
 
         [Parameter(ParameterSetName = 'Install', Mandatory = $True)]

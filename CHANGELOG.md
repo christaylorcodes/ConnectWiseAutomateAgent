@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The module failed to load on PowerShell 2.0 (Windows 7 / Server 2008 R2 as shipped) with "Parameter attributes need to be a constant or a script block": `Wait-CWAACondition` and `Repair-CWAA` used `[ValidateRange(1, [int]::MaxValue)]`, which PowerShell 2.0 rejects. Every 2.2.0 pre-release so far had this, so the PowerShell 2.0 support described below never worked on a real 2.0 machine. The compatibility test now rejects attribute arguments that are not literal values. Checked by loading the module on six Windows 7 / 2008 R2 machines running PowerShell 2.0, one of them 32-bit.
+
 ### Added
 
 - **Script helpers** for scripts run from ConnectWise Automate: `Initialize-CWAAScriptLog`, `Write-CWAAScriptLog`, `New-CWAAScriptOutput`, `ConvertTo-CWAAScriptOutput`, `Invoke-CWAAScript`, `Invoke-CWAAPwsh`, and `New-CWAARemoteMonitor`. See `Examples/ScriptHelper-*.ps1`. Output values are kept to one line (line breaks become ` / `, pipes become `/`). `Invoke-CWAAPwsh` only runs pwsh.exe from Program Files, the PowerShellCore registry install locations, or `-PwshPath`, never from PATH; it reports stderr output as `Status=Error`.

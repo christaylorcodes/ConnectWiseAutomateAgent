@@ -91,6 +91,19 @@ BeforeDiscovery {
                 'NamedAttributeArgumentAst' {
                     if ($node.ExpressionOmitted) { $parseFindings += "line ${line}: attribute argument '$($node.ArgumentName)' without '= `$True'" }
                 }
+                'AttributeAst' {
+                    # PowerShell 2.0 accepts only constants, script blocks, type literals and $True/$False/$Null
+                    # as attribute arguments; [int]::MaxValue fails the whole module with "Parameter attributes
+                    # need to be a constant or a script block".
+                    $attributeArguments = @($node.PositionalArguments) + @($node.NamedArguments | Where-Object { -not $_.ExpressionOmitted } | ForEach-Object { $_.Argument })
+                    foreach ($attributeArgument in $attributeArguments) {
+                        $isAllowed = $attributeArgument -is [System.Management.Automation.Language.ConstantExpressionAst] -or
+                            $attributeArgument -is [System.Management.Automation.Language.ScriptBlockExpressionAst] -or
+                            $attributeArgument -is [System.Management.Automation.Language.TypeExpressionAst] -or
+                            ($attributeArgument -is [System.Management.Automation.Language.VariableExpressionAst] -and $attributeArgument.VariablePath.UserPath -match '^(true|false|null)$')
+                        if (-not $isAllowed) { $parseFindings += "line ${line}: attribute argument '$($attributeArgument.Extent.Text)' is not a constant (use a literal value)" }
+                    }
+                }
                 { $_ -eq 'FileRedirectionAst' -or $_ -eq 'MergingRedirectionAst' } {
                     if ("$($node.FromStream)" -notmatch '^(Output|Error)$') { $parseFindings += "line ${line}: redirection of the $($node.FromStream) stream" }
                 }
