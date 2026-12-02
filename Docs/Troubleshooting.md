@@ -188,6 +188,45 @@ Install-CWAA -Server 'automate.example.com' -InstallerToken 'MyToken' -LocationI
 
 ---
 
+## Agent Never Gets an ID: Empty MAC Address
+
+The agent installs and runs but never registers. `Install-CWAA` reports "The agent cannot sign up. Network adapter '<name>' has no MAC address and holds the preferred route...".
+
+The agent reports the MAC address of the adapter that holds the preferred route. WireGuard VPN adapters, such as NordVPN's NordLynx, have no MAC address, so the agent records an empty `MAC` and the Automate server rejects the sign-up ("Empty MAC Blacklisted" in the server's agent sign-up log). It keeps retrying and never gets an ID. Once an agent has an ID, the VPN can be connected again: it keeps checking in.
+
+A blank `MAC` value on its own does not mean this: a registered agent can record a blank MAC too.
+
+### Diagnose
+
+```powershell
+# No ID, and a blank MAC?
+Get-CWAAInfo | Select-Object ID, MAC
+
+# Sign-up failures
+Get-Content "$env:windir\LTSVC\LTErrors.txt" -Tail 20 | Select-String 'Sign\s?up'
+
+# Connected adapters without a MAC address
+Get-WmiObject Win32_NetworkAdapter -Filter 'NetConnectionStatus=2' | Select-Object NetConnectionID, Name, MACAddress
+```
+
+### Resolution
+
+- Disconnect the VPN until the agent has an ID, then reconnect it.
+- Or run `Repair-CWAAEmptyMac`. It disables the adapters without a MAC address that have a default route, restarts the agent, waits for an ID and enables the adapters again. Use `-WhatIf` to see which adapters it would disable. It changes nothing when no other adapter with a MAC address has a default route, because the computer would go offline.
+- Or install with `Install-CWAA -DisableMacLessAdapters` (or `Redo-CWAA -DisableMacLessAdapters`), which runs `Repair-CWAAEmptyMac` when it detects the problem.
+
+If the session running the repair is interrupted, a one-time scheduled task named `CWAAEnableAdapters-<id>` enables the adapters again: it runs as SYSTEM 5 minutes after the repair's timeout (or as soon as the computer wakes) and removes itself.
+
+| Event ID | Meaning |
+| --- | --- |
+| 1003 | `Install-CWAA` stopped waiting: the sign-up is blocked by an adapter without a MAC address (Warning) |
+| 2040 | `Repair-CWAAEmptyMac` disabled the adapters |
+| 2041 | The agent signed up and the adapters were enabled again |
+| 2042 | The repair failed, or the agent did not sign up in time |
+| 2043 | An adapter could not be enabled again; the scheduled task tries again. Enable it in Network Connections if needed |
+
+---
+
 ## TrayPort Conflicts
 
 The agent cannot bind to its local communication port (default: 42000).

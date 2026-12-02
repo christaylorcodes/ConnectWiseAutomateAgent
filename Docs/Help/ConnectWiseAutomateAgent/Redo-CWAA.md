@@ -4,7 +4,7 @@ external help file: ConnectWiseAutomateAgent-Help.xml
 HelpUri: https://github.com/christaylorcodes/ConnectWiseAutomateAgent
 Locale: en-US
 Module Name: ConnectWiseAutomateAgent
-ms.date: 11/10/2026
+ms.date: 12/02/2026
 PlatyPS schema version: 2024-05-01
 title: Redo-CWAA
 ---
@@ -21,15 +21,15 @@ Reinstalls the ConnectWise Automate Agent on the local computer.
 
 ```
 Redo-CWAA [-Server <string[]>] [-ServerPassword <string>] [-LocationID <int>] [-Backup] [-Hide]
- [-Rename <string>] [-SkipDotNet] [-Force] [-WhatIf] [-Confirm]
+ [-Rename <string>] [-SkipDotNet] [-Force] [-DisableMacLessAdapters] [-WhatIf] [-Confirm]
 ```
 
 ### installertoken
 
 ```
 Redo-CWAA [-Server <string[]>] [-ServerPassword <string>] [-InstallerToken <string>]
- [-LocationID <int>] [-Backup] [-Hide] [-Rename <string>] [-SkipDotNet] [-Force] [-WhatIf]
- [-Confirm]
+ [-LocationID <int>] [-Backup] [-Hide] [-Rename <string>] [-SkipDotNet] [-Force]
+ [-DisableMacLessAdapters] [-WhatIf] [-Confirm]
 ```
 
 ## ALIASES
@@ -114,6 +114,28 @@ DefaultValue: ''
 SupportsWildcards: false
 Aliases:
 - cf
+ParameterSets:
+- Name: (All)
+  Position: Named
+  IsRequired: false
+  ValueFromPipeline: false
+  ValueFromPipelineByPropertyName: false
+  ValueFromRemainingArguments: false
+DontShow: false
+AcceptedValues: []
+HelpMessage: ''
+```
+
+### -DisableMacLessAdapters
+
+Passed to Install-CWAA: if the sign-up fails because a network adapter with no MAC address
+holds the preferred route, disables that adapter until the agent signs up.
+
+```yaml
+Type: System.Management.Automation.SwitchParameter
+DefaultValue: False
+SupportsWildcards: false
+Aliases: []
 ParameterSets:
 - Name: (All)
   Position: Named

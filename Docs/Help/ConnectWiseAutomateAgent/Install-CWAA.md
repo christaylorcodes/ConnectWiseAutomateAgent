@@ -4,7 +4,7 @@ external help file: ConnectWiseAutomateAgent-Help.xml
 HelpUri: https://github.com/christaylorcodes/ConnectWiseAutomateAgent
 Locale: en-US
 Module Name: ConnectWiseAutomateAgent
-ms.date: 11/10/2026
+ms.date: 12/02/2026
 PlatyPS schema version: 2024-05-01
 title: Install-CWAA
 ---
@@ -22,7 +22,7 @@ Installs the ConnectWise Automate Agent on the local computer.
 ```
 Install-CWAA [-Server <string[]>] [-ServerPassword <string>] [-Credential <pscredential>]
  [-LocationID <int>] [-TrayPort <int>] [-Rename <string>] [-Hide] [-SkipDotNet] [-Force] [-NoWait]
- [-SkipCertificateCheck] [-ShowProgress] [-WhatIf] [-Confirm]
+ [-SkipCertificateCheck] [-ShowProgress] [-DisableMacLessAdapters] [-WhatIf] [-Confirm]
 ```
 
 ### installertoken
@@ -30,7 +30,7 @@ Install-CWAA [-Server <string[]>] [-ServerPassword <string>] [-Credential <pscre
 ```
 Install-CWAA [-Server <string[]>] [-ServerPassword <string>] [-InstallerToken <string>]
  [-LocationID <int>] [-TrayPort <int>] [-Rename <string>] [-Hide] [-SkipDotNet] [-Force] [-NoWait]
- [-SkipCertificateCheck] [-ShowProgress] [-WhatIf] [-Confirm]
+ [-SkipCertificateCheck] [-ShowProgress] [-DisableMacLessAdapters] [-WhatIf] [-Confirm]
 ```
 
 ## ALIASES
@@ -70,6 +70,11 @@ Install-CWAA -Server https://automate.domain.com -InstallerToken 'token' -Locati
 Installs the agent without waiting for registration to complete.
 
 ### EXAMPLE 4
+
+Install-CWAA -Server https://automate.domain.com -InstallerToken 'token' -LocationID 42 -DisableMacLessAdapters
+Installs the agent, and if a VPN adapter with no MAC address blocks the sign-up, disables it until the agent has an ID.
+
+### EXAMPLE 5
 
 Get-CWAAInfoBackup | Install-CWAA -InstallerToken 'GeneratedToken'
 Reinstalls the agent using Server and LocationID from a previous backup via pipeline.
@@ -112,6 +117,31 @@ SupportsWildcards: false
 Aliases: []
 ParameterSets:
 - Name: deployment
+  Position: Named
+  IsRequired: false
+  ValueFromPipeline: false
+  ValueFromPipelineByPropertyName: false
+  ValueFromRemainingArguments: false
+DontShow: false
+AcceptedValues: []
+HelpMessage: ''
+```
+
+### -DisableMacLessAdapters
+
+If the agent's sign-up fails because a network adapter with no MAC address (a WireGuard VPN
+adapter such as NordLynx) holds the preferred route, disables that adapter until the agent
+signs up, then enables it again (see Repair-CWAAEmptyMac).
+Without it, the install stops
+waiting and reports the problem as soon as it is detected.
+
+```yaml
+Type: System.Management.Automation.SwitchParameter
+DefaultValue: False
+SupportsWildcards: false
+Aliases: []
+ParameterSets:
+- Name: (All)
   Position: Named
   IsRequired: false
   ValueFromPipeline: false

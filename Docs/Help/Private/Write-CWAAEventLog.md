@@ -25,8 +25,10 @@ Event IDs are organized by category:
 
 | Range | Category | Examples |
 | --- | --- | --- |
-| 1000-1039 | Installation | Install (1000), Uninstall (1010), Uninstall renamed a locked folder (1013), Redo (1020), Update (1030) |
+| 1000-1039 | Installation | Install (1000), Sign-up blocked by an adapter without a MAC address (1003), Uninstall (1010), Uninstall renamed a locked folder (1013), Redo (1020), Update (1030) |
 | 2000-2029 | Service Control | Start (2000), Stop (2010), Restart (2020) |
+| 2030-2039 | Dependency Services | WMI service set to Automatic and started (2030-2032) |
+| 2040-2049 | Empty MAC repair | Adapters disabled (2040), Signed up (2041), Failed (2042), Adapter not enabled again (2043) |
 | 3000-3069 | Configuration | Reset (3000), Backup (3010), Proxy (3020), LogLevel (3030), AddRemove (3040) |
 | 4000-4039 | Health/Monitoring | Repair (4000-4008), Register task (4020), Register task creation failed (4022), Register task verification failed (4023), Unregister task (4030) |
 

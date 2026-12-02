@@ -7,7 +7,8 @@
 .DESCRIPTION
     Tests ConvertTo/From-CWAASecurity edge cases, Test-CWAADownloadIntegrity,
     Remove-CWAAFolderRecursive, Clear-CWAAAgentFolder, Resolve-CWAAServer, Wait-CWAACondition,
-    Test-CWAADotNetPrerequisite, Invoke-CWAAMsiInstaller, Invoke-CWAAInstallerDownload, Test-CWAAUrlAvailable, Get-CWAARelaunchArgument, Invoke-CWAANativeRelaunch, and Expand-CWAAZipFile using Pester mocks.
+    Test-CWAADotNetPrerequisite, Invoke-CWAAMsiInstaller, Invoke-CWAAInstallerDownload, Test-CWAAUrlAvailable, Get-CWAARelaunchArgument, Invoke-CWAANativeRelaunch, Expand-CWAAZipFile,
+    Get-CWAAConnectedAdapter, Test-CWAAEmptyMacSignup, Wait-CWAAAgentRegistration and Get-CWAAWmiObject using Pester mocks.
 
     Supports dual-mode testing via $env:CWAA_TEST_LOAD_METHOD.
 
@@ -1374,5 +1375,310 @@ Describe 'Expand-CWAAZipFile' {
                 Expand-CWAAZipFile -Path $ZipFile -DestinationPath $Destination
             }
         } | Should -Throw '*needs PowerShell 5.0, .NET 4.5, or the Windows shell*'
+    }
+}
+
+# -----------------------------------------------------------------------------
+# Empty MAC sign-up helpers
+# -----------------------------------------------------------------------------
+
+Describe 'Get-CWAAConnectedAdapter' {
+
+    It 'returns each connected adapter with its MAC and effective default route metric' {
+        $result = InModuleScope 'ConnectWiseAutomateAgent' {
+            Mock Get-CWAAWmiObject -ParameterFilter { $Query -match 'FROM Win32_NetworkAdapter WHERE' } {
+                [PSCustomObject]@{ NetConnectionID = 'NordLynx'; Name = 'NordLynx Tunnel'; DeviceID = '30'; Index = 30; InterfaceIndex = 15; MACAddress = $null }
+                [PSCustomObject]@{ NetConnectionID = 'Wi-Fi'; Name = 'Intel Wi-Fi'; DeviceID = '1'; Index = 1; InterfaceIndex = 7; MACAddress = 'AA:BB:CC:DD:EE:FF' }
+            }
+            Mock Get-CWAAWmiObject -ParameterFilter { $Query -match 'FROM Win32_NetworkAdapterConfiguration' } {
+                [PSCustomObject]@{ Index = 30; IPConnectionMetric = 5 }
+                [PSCustomObject]@{ Index = 1; IPConnectionMetric = 30 }
+            }
+            Mock Get-CWAAWmiObject -ParameterFilter { $Query -match 'FROM Win32_IP4RouteTable' } {
+                [PSCustomObject]@{ InterfaceIndex = 15; Mask = '0.0.0.0'; Metric1 = 1 }
+                [PSCustomObject]@{ InterfaceIndex = 7; Mask = '0.0.0.0'; Metric1 = 0 }
+            }
+            @(Get-CWAAConnectedAdapter)
+        }
+        $result | Should -HaveCount 2
+        $nordLynx = $result | Where-Object { $_.Name -eq 'NordLynx' }
+        $nordLynx.HasMac | Should -BeFalse
+        $nordLynx.DefaultRouteMetric | Should -Be 6
+        $nordLynx.DeviceID | Should -Be '30'
+        $wifi = $result | Where-Object { $_.Name -eq 'Wi-Fi' }
+        $wifi.HasMac | Should -BeTrue
+        $wifi.DefaultRouteMetric | Should -Be 30
+    }
+
+    It 'reports no default route metric, and a split default route, from the route table' {
+        $result = InModuleScope 'ConnectWiseAutomateAgent' {
+            Mock Get-CWAAWmiObject -ParameterFilter { $Query -match 'FROM Win32_NetworkAdapter WHERE' } {
+                [PSCustomObject]@{ NetConnectionID = 'wg0'; Name = 'WireGuard'; DeviceID = '40'; Index = 40; InterfaceIndex = 20; MACAddress = '' }
+            }
+            Mock Get-CWAAWmiObject -ParameterFilter { $Query -match 'FROM Win32_NetworkAdapterConfiguration' } {}
+            Mock Get-CWAAWmiObject -ParameterFilter { $Query -match 'FROM Win32_IP4RouteTable' } {
+                [PSCustomObject]@{ InterfaceIndex = 20; Mask = '128.0.0.0'; Metric1 = 5 }
+            }
+            Get-CWAAConnectedAdapter
+        }
+        $result.DefaultRouteMetric | Should -BeNullOrEmpty
+        $result.SplitDefaultRoute | Should -BeTrue
+        $result.HasMac | Should -BeFalse
+    }
+
+    It 'returns nothing when no adapter is connected' {
+        $result = InModuleScope 'ConnectWiseAutomateAgent' {
+            Mock Get-CWAAWmiObject {}
+            Get-CWAAConnectedAdapter
+        }
+        $result | Should -BeNullOrEmpty
+    }
+
+    It 'returns nothing when WMI cannot be read' {
+        $result = InModuleScope 'ConnectWiseAutomateAgent' {
+            Mock Get-CWAAWmiObject { throw 'RPC server unavailable' }
+            Get-CWAAConnectedAdapter
+        }
+        $result | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'Test-CWAAEmptyMacSignup' {
+
+    BeforeAll {
+        # Adapter objects as Get-CWAAConnectedAdapter returns them
+        $script:NordLynx = [PSCustomObject]@{ Name = 'NordLynx'; DeviceID = '30'; HasMac = $false; DefaultRouteMetric = 6; SplitDefaultRoute = $false }
+        $script:WiFi = [PSCustomObject]@{ Name = 'Wi-Fi'; DeviceID = '1'; HasMac = $true; DefaultRouteMetric = 30; SplitDefaultRoute = $false }
+        $script:WiFiPreferred = [PSCustomObject]@{ Name = 'Wi-Fi'; DeviceID = '1'; HasMac = $true; DefaultRouteMetric = 2; SplitDefaultRoute = $false }
+        $script:WiFiNoRoute = [PSCustomObject]@{ Name = 'Wi-Fi'; DeviceID = '1'; HasMac = $true; DefaultRouteMetric = $null; SplitDefaultRoute = $false }
+
+        function Write-TestErrorLog {
+            param([string]$Path, [datetime]$EntryTime, [string]$Message)
+            $timestamp = $EntryTime.ToString([System.Globalization.CultureInfo]::CurrentCulture)
+            Set-Content -LiteralPath $Path -Value @(
+                "LTService  v260.246`t - $timestamp`t - Attempting SignUp:::"
+                "LTService  v260.246`t - $timestamp`t - $Message:::"
+            )
+        }
+    }
+
+    BeforeEach {
+        $script:LogFolder = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $null = New-Item -ItemType Directory -Path $script:LogFolder
+        $script:LogPath = Join-Path $script:LogFolder 'LTErrors.txt'
+    }
+
+    It 'is false when the agent has an ID, even with a blank MAC' {
+        $result = InModuleScope 'ConnectWiseAutomateAgent' {
+            Mock Get-CWAAInfo { [PSCustomObject]@{ ID = '100833'; MAC = '' } }
+            Mock Get-CWAAConnectedAdapter {}
+            Test-CWAAEmptyMacSignup
+            Should -Invoke Get-CWAAConnectedAdapter -Times 0 -Scope It
+        }
+        $result.IsEmptyMacSignup | Should -BeFalse
+        $result.Reason | Should -Match 'registered'
+    }
+
+    It 'is false when no sign-up has failed since LTService started' {
+        Write-TestErrorLog -Path $script:LogPath -EntryTime (Get-Date).AddHours(-2) -Message 'Failed Signup: Empty MAC Blacklisted'
+        $result = InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ LogFolder = $script:LogFolder; Adapters = @($script:NordLynx, $script:WiFi) } {
+            param($LogFolder, $Adapters)
+            Mock Get-CWAAInfo { [PSCustomObject]@{ ID = '-1'; BasePath = $LogFolder } }
+            Mock Get-CWAAWmiObject { [PSCustomObject]@{ ProcessId = 1234 } }
+            Mock Get-Process { [PSCustomObject]@{ StartTime = (Get-Date).AddMinutes(-10) } }
+            Mock Get-CWAAConnectedAdapter { $Adapters }
+            Test-CWAAEmptyMacSignup
+        }
+        $result.IsEmptyMacSignup | Should -BeFalse
+        $result.Reason | Should -Match 'No sign-up failure'
+    }
+
+    It 'is false when the newest sign-up entry is not a failure' {
+        Set-Content -LiteralPath $script:LogPath -Value "LTService  v260.246`t - $((Get-Date).ToString())`t - Attempting SignUp:::"
+        $result = InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ LogFolder = $script:LogFolder; Adapters = @($script:NordLynx, $script:WiFi) } {
+            param($LogFolder, $Adapters)
+            Mock Get-CWAAInfo { [PSCustomObject]@{ ID = '-1'; BasePath = $LogFolder } }
+            Mock Get-CWAAWmiObject { [PSCustomObject]@{ ProcessId = 1234 } }
+            Mock Get-Process { [PSCustomObject]@{ StartTime = (Get-Date).AddMinutes(-10) } }
+            Mock Get-CWAAConnectedAdapter { $Adapters }
+            Test-CWAAEmptyMacSignup
+        }
+        $result.IsEmptyMacSignup | Should -BeFalse
+    }
+
+    It 'is false when LTService is not running' {
+        $result = InModuleScope 'ConnectWiseAutomateAgent' {
+            Mock Get-CWAAInfo { [PSCustomObject]@{ ID = '-1' } }
+            Mock Get-CWAAWmiObject { [PSCustomObject]@{ ProcessId = 0 } }
+            Test-CWAAEmptyMacSignup
+        }
+        $result.IsEmptyMacSignup | Should -BeFalse
+        $result.Reason | Should -Match 'not running'
+    }
+
+    It 'is false when the adapter without a MAC does not hold the preferred route' {
+        Write-TestErrorLog -Path $script:LogPath -EntryTime (Get-Date) -Message 'Failed Signup: Empty MAC Blacklisted'
+        $result = InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ LogFolder = $script:LogFolder; Adapters = @($script:NordLynx, $script:WiFiPreferred) } {
+            param($LogFolder, $Adapters)
+            Mock Get-CWAAInfo { [PSCustomObject]@{ ID = '-1'; BasePath = $LogFolder } }
+            Mock Get-CWAAWmiObject { [PSCustomObject]@{ ProcessId = 1234 } }
+            Mock Get-Process { [PSCustomObject]@{ StartTime = (Get-Date).AddMinutes(-10) } }
+            Mock Get-CWAAConnectedAdapter { $Adapters }
+            Test-CWAAEmptyMacSignup
+        }
+        $result.IsEmptyMacSignup | Should -BeFalse
+        $result.Reason | Should -Match 'not through an adapter without a MAC'
+    }
+
+    It 'is true but cannot be worked around when no adapter with a MAC has a default route' {
+        Write-TestErrorLog -Path $script:LogPath -EntryTime (Get-Date) -Message 'Failed Signup: Empty MAC Blacklisted'
+        $result = InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ LogFolder = $script:LogFolder; Adapters = @($script:NordLynx, $script:WiFiNoRoute) } {
+            param($LogFolder, $Adapters)
+            Mock Get-CWAAInfo { [PSCustomObject]@{ ID = '-1'; BasePath = $LogFolder } }
+            Mock Get-CWAAWmiObject { [PSCustomObject]@{ ProcessId = 1234 } }
+            Mock Get-Process { [PSCustomObject]@{ StartTime = (Get-Date).AddMinutes(-10) } }
+            Mock Get-CWAAConnectedAdapter { $Adapters }
+            Test-CWAAEmptyMacSignup
+        }
+        $result.IsEmptyMacSignup | Should -BeTrue
+        $result.CanWorkAround | Should -BeFalse
+        $result.FallbackAdapter | Should -BeNullOrEmpty
+        $result.Reason | Should -Match 'offline'
+    }
+
+    It 'is true and can be worked around when all four conditions hold' {
+        Write-TestErrorLog -Path $script:LogPath -EntryTime (Get-Date) -Message 'Failed Signup: Empty MAC Blacklisted'
+        $result = InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ LogFolder = $script:LogFolder; Adapters = @($script:NordLynx, $script:WiFi) } {
+            param($LogFolder, $Adapters)
+            Mock Get-CWAAInfo { [PSCustomObject]@{ ID = '-1'; BasePath = $LogFolder } }
+            Mock Get-CWAAWmiObject { [PSCustomObject]@{ ProcessId = 1234 } }
+            Mock Get-Process { [PSCustomObject]@{ StartTime = (Get-Date).AddMinutes(-10) } }
+            Mock Get-CWAAConnectedAdapter { $Adapters }
+            Test-CWAAEmptyMacSignup
+        }
+        $result.IsEmptyMacSignup | Should -BeTrue
+        $result.CanWorkAround | Should -BeTrue
+        $result.PreferredAdapter.Name | Should -Be 'NordLynx'
+        $result.FallbackAdapter.Name | Should -Be 'Wi-Fi'
+        $result.FailedSignupTime | Should -Not -BeNullOrEmpty
+        $result.Reason | Should -Match "'NordLynx'"
+    }
+
+    It 'falls back to the log write time when the timestamp cannot be parsed' {
+        Set-Content -LiteralPath $script:LogPath -Value "LTService  v260.246`t - not a date`t - Failed Signup: Empty MAC Blacklisted:::"
+        $result = InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ LogFolder = $script:LogFolder; Adapters = @($script:NordLynx, $script:WiFi) } {
+            param($LogFolder, $Adapters)
+            Mock Get-CWAAInfo { [PSCustomObject]@{ ID = '-1'; BasePath = $LogFolder } }
+            Mock Get-CWAAWmiObject { [PSCustomObject]@{ ProcessId = 1234 } }
+            Mock Get-Process { [PSCustomObject]@{ StartTime = (Get-Date).AddMinutes(-10) } }
+            Mock Get-CWAAConnectedAdapter { $Adapters }
+            Test-CWAAEmptyMacSignup
+        }
+        $result.IsEmptyMacSignup | Should -BeTrue
+        $result.FailedSignupTime | Should -BeNullOrEmpty
+    }
+
+    It 'treats a split default route through the adapter without a MAC as preferred' {
+        Write-TestErrorLog -Path $script:LogPath -EntryTime (Get-Date) -Message 'Failed Signup: Empty MAC Blacklisted'
+        $splitRoute = [PSCustomObject]@{ Name = 'wg0'; DeviceID = '40'; HasMac = $false; DefaultRouteMetric = $null; SplitDefaultRoute = $true }
+        $result = InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ LogFolder = $script:LogFolder; Adapters = @($splitRoute, $script:WiFiPreferred) } {
+            param($LogFolder, $Adapters)
+            Mock Get-CWAAInfo { [PSCustomObject]@{ ID = '-1'; BasePath = $LogFolder } }
+            Mock Get-CWAAWmiObject { [PSCustomObject]@{ ProcessId = 1234 } }
+            Mock Get-Process { [PSCustomObject]@{ StartTime = (Get-Date).AddMinutes(-10) } }
+            Mock Get-CWAAConnectedAdapter { $Adapters }
+            Test-CWAAEmptyMacSignup
+        }
+        $result.IsEmptyMacSignup | Should -BeTrue
+        $result.PreferredAdapter.Name | Should -Be 'wg0'
+    }
+}
+
+Describe 'Wait-CWAAAgentRegistration' {
+
+    BeforeAll {
+        $script:EmptyMacResult = [PSCustomObject]@{
+            IsEmptyMacSignup = $true
+            CanWorkAround    = $true
+            Reason           = "Network adapter 'NordLynx' has no MAC address and holds the preferred route."
+        }
+    }
+
+    It 'returns nothing, without checking the MAC, once the agent has an ID' {
+        $result = InModuleScope 'ConnectWiseAutomateAgent' {
+            Mock Start-Sleep {}
+            Mock Get-CWAAInfo { [PSCustomObject]@{ ID = '100833' } }
+            Mock Test-CWAAEmptyMacSignup {}
+            Mock Repair-CWAAEmptyMac {}
+            Wait-CWAAAgentRegistration
+            Should -Invoke Test-CWAAEmptyMacSignup -Times 0 -Scope It
+            Should -Invoke Repair-CWAAEmptyMac -Times 0 -Scope It
+        }
+        $result | Should -BeNullOrEmpty
+    }
+
+    It 'stops waiting and returns a message naming the adapter when the sign-up is blocked, without -DisableMacLessAdapters' {
+        $result = InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ EmptyMac = $script:EmptyMacResult } {
+            param($EmptyMac)
+            $script:checks = 0
+            Mock Start-Sleep {}
+            Mock Get-CWAAInfo { [PSCustomObject]@{ ID = '-1' } }
+            Mock Test-CWAAEmptyMacSignup { $script:checks++; $EmptyMac }
+            Mock Repair-CWAAEmptyMac {}
+            Mock Write-CWAAEventLog {}
+            $message = Wait-CWAAAgentRegistration
+            $script:checks | Should -Be 1
+            Should -Invoke Repair-CWAAEmptyMac -Times 0 -Scope It
+            Should -Invoke Write-CWAAEventLog -Times 1 -Scope It -ParameterFilter { $EventId -eq 1003 -and $EntryType -eq 'Warning' }
+            $message
+        }
+        $result | Should -Match "NordLynx.*-DisableMacLessAdapters"
+    }
+
+    It 'runs Repair-CWAAEmptyMac with the rest of the window when -DisableMacLessAdapters is set' {
+        $result = InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ EmptyMac = $script:EmptyMacResult } {
+            param($EmptyMac)
+            Mock Start-Sleep {}
+            Mock Get-CWAAInfo { [PSCustomObject]@{ ID = '-1' } }
+            Mock Test-CWAAEmptyMacSignup { $EmptyMac }
+            Mock Repair-CWAAEmptyMac {}
+            Mock Write-CWAAEventLog {}
+            Wait-CWAAAgentRegistration -DisableMacLessAdapters
+            Should -Invoke Repair-CWAAEmptyMac -Times 1 -Exactly -Scope It -ParameterFilter {
+                $TimeoutSeconds -ge 180 -and $TimeoutSeconds -le $Script:CWAARegistrationTimeoutSec
+            }
+            Should -Invoke Write-CWAAEventLog -Times 0 -Scope It -ParameterFilter { $EventId -eq 1003 }
+        }
+        $result | Should -BeNullOrEmpty
+    }
+
+    It 'keeps waiting while the sign-up has not failed because of an empty MAC' {
+        InModuleScope 'ConnectWiseAutomateAgent' {
+            $script:infoCalls = 0
+            Mock Start-Sleep {}
+            # Registered on the third poll
+            Mock Get-CWAAInfo { $script:infoCalls++; [PSCustomObject]@{ ID = $(if ($script:infoCalls -ge 3) { '5' } else { '-1' }) } }
+            Mock Test-CWAAEmptyMacSignup { [PSCustomObject]@{ IsEmptyMacSignup = $false } }
+            Mock Repair-CWAAEmptyMac {}
+            Wait-CWAAAgentRegistration -DisableMacLessAdapters | Should -BeNullOrEmpty
+            Should -Invoke Test-CWAAEmptyMacSignup -Times 2 -Exactly -Scope It
+            Should -Invoke Repair-CWAAEmptyMac -Times 0 -Scope It
+        }
+    }
+}
+
+Describe 'Get-CWAAWmiObject' {
+
+    It 'returns WMI objects for a query' {
+        $result = InModuleScope 'ConnectWiseAutomateAgent' {
+            @(Get-CWAAWmiObject -Query "SELECT Name FROM Win32_Service WHERE Name='winmgmt'")
+        }
+        $result | Should -HaveCount 1
+        # Not $result[0]: a single ManagementObject is unrolled, and its indexer reads a property by name
+        ($result | Select-Object -First 1).Name | Should -Be 'winmgmt'
+    }
+
+    It 'throws on an invalid query' {
+        { InModuleScope 'ConnectWiseAutomateAgent' { Get-CWAAWmiObject -Query 'SELECT * FROM Win32_NoSuchClass' } } | Should -Throw
     }
 }

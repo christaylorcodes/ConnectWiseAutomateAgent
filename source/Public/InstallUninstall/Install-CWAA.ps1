@@ -48,6 +48,11 @@
     .PARAMETER ShowProgress
         Displays a Write-Progress bar showing installation progress. Off by default
         to avoid interference with unattended execution (RMM tools, GPO scripts).
+    .PARAMETER DisableMacLessAdapters
+        If the agent's sign-up fails because a network adapter with no MAC address (a WireGuard VPN
+        adapter such as NordLynx) holds the preferred route, disables that adapter until the agent
+        signs up, then enables it again (see Repair-CWAAEmptyMac). Without it, the install stops
+        waiting and reports the problem as soon as it is detected.
     .EXAMPLE
         Install-CWAA -Server https://automate.domain.com -InstallerToken 'GeneratedToken' -LocationID 42
         Installs the agent using an InstallerToken for authentication.
@@ -57,6 +62,9 @@
     .EXAMPLE
         Install-CWAA -Server https://automate.domain.com -InstallerToken 'token' -LocationID 42 -NoWait
         Installs the agent without waiting for registration to complete.
+    .EXAMPLE
+        Install-CWAA -Server https://automate.domain.com -InstallerToken 'token' -LocationID 42 -DisableMacLessAdapters
+        Installs the agent, and if a VPN adapter with no MAC address blocks the sign-up, disables it until the agent has an ID.
     .EXAMPLE
         Get-CWAAInfoBackup | Install-CWAA -InstallerToken 'GeneratedToken'
         Reinstalls the agent using Server and LocationID from a previous backup via pipeline.
@@ -105,7 +113,8 @@
         [switch]$Force,
         [switch]$NoWait,
         [switch]$SkipCertificateCheck,
-        [switch]$ShowProgress
+        [switch]$ShowProgress,
+        [switch]$DisableMacLessAdapters
     )
 
     Begin {
@@ -115,6 +124,7 @@
         # rather than checking the global $Error collection which accumulates all session errors.
         $errorCountAtStart = $Error.Count
         $installerDownloadFailed = $False
+        $emptyMacMessage = $Null
 
         # If a PSCredential was provided, extract the password for the deployment workflow.
         # This is the preferred secure alternative to passing -ServerPassword as plain text.
@@ -350,10 +360,7 @@
 
                 if ($ShowProgress) { Write-Progress -Id $progressId -Activity $progressActivity -Status 'Waiting for agent registration' -PercentComplete 88 }
                 if (-not $NoWait -and $PSCmdlet.ShouldProcess('LTService', 'Monitor For Successful Agent Registration')) {
-                    $Null = Wait-CWAACondition -Condition {
-                        $agentId = Get-CWAAInfo -EA 0 -Verbose:$False -WhatIf:$False -Confirm:$False -Debug:$False | Select-Object -Expand 'ID' -EA 0
-                        $agentId -ge 1
-                    } -TimeoutSeconds $Script:CWAARegistrationTimeoutSec -IntervalSeconds 5 -Activity 'Agent registration'
+                    $emptyMacMessage = Wait-CWAAAgentRegistration -DisableMacLessAdapters:$DisableMacLessAdapters
                     $Null = Get-CWAAProxy -ErrorAction Continue
                 }
                 if ($Hide) { Hide-CWAAAddRemove }
@@ -385,6 +392,9 @@
                     if ($installedAgentId -ge 1) {
                         Write-Output "Automate agent has been installed successfully. Agent ID: $installedAgentId LocationID: $installedLocationId"
                         Write-CWAAEventLog -EventId 1000 -EntryType Information -Message "Agent installed successfully. Agent ID: $installedAgentId, LocationID: $installedLocationId"
+                    }
+                    Elseif ($emptyMacMessage) {
+                        Write-Error $emptyMacMessage -ErrorAction Continue
                     }
                     Elseif (-not $NoWait) {
                         Write-Error "Automate agent installation completed but agent failed to register within expected period." -ErrorAction Continue
