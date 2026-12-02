@@ -59,7 +59,7 @@
         $Null = Initialize-CWAANetworking -SkipCertificateCheck:$SkipCertificateCheck
 
         $Settings = Get-CWAAInfo -EA 0 -Verbose:$False -WhatIf:$False -Confirm:$False
-        $updaterPath = [System.Environment]::ExpandEnvironmentVariables('%windir%\temp\_LTUpdate')
+        $updaterPath = $Script:CWAAUpdateTempPath
         $extractArguments = @("/o""$updaterPath""", '/y')
         $updaterArguments = @("""$updaterPath\Update.ini""")
     }

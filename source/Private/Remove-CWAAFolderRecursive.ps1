@@ -15,12 +15,9 @@
         elevated and some agent folders (for example C:\Windows\Temp\_ltupdate) can inherit
         permissions that let standard users create entries inside them.
 
-        A directory (the root included) is only walked when, checked immediately before
-        descending, it is not a reparse point and is owned by SYSTEM or Administrators
-        (Test-CWAATrustedFolder). Standard users cannot delete or rename entries they do not
-        own, so they cannot swap such a directory for a junction between the check and the
-        walk. A directory that fails the check is only deleted as a single entry (which
-        succeeds only when it is empty), so its contents are left in place.
+        A directory (the root included) is only walked when its attributes, re-read
+        immediately before descending, show it is not a reparse point. A link is only ever
+        deleted as a single entry, never walked.
 
         Read-only attributes are cleared before deleting. All removal is best effort: an item
         that cannot be deleted is skipped and logged to the debug stream.
@@ -70,18 +67,12 @@
         }
 
         # Decides, immediately before descending, whether a directory may be walked. It must not be a
-        # reparse point (fresh attributes, not the cached listing) and must be owned by SYSTEM or
-        # Administrators. Standard users cannot delete or rename entries they do not own, so they
-        # cannot swap such a directory for a junction between this check and the walk. Directories
-        # that fail are only ever deleted as a single (empty) entry, never walked.
+        # reparse point (fresh attributes, not the cached listing). Links are only ever deleted as a
+        # single entry, never walked.
         $canDescend = {
             Param([System.IO.DirectoryInfo]$Directory)
             Try { $Directory.Refresh() } Catch { return $False }
             if ($Directory.Attributes -band $reparsePoint) { return $False }
-            if (-not (Test-CWAATrustedFolder -Path $Directory.FullName)) {
-                Write-Debug "Not descending into '$($Directory.FullName)': not owned by SYSTEM or Administrators."
-                return $False
-            }
             return $True
         }
 

@@ -275,7 +275,7 @@ For SSL certificate validation, TripleDES encryption, credential redaction, and 
 These are centralized as `$Script:` constants in `Initialize-CWAA`:
 
 - **Registry:** `$Script:CWAARegistryRoot` (`HKLM:\SOFTWARE\LabTech\Service`), `$Script:CWAARegistrySettings` (`HKLM:\SOFTWARE\LabTech\Service\Settings`)
-- **Files:** `$Script:CWAAInstallPath` (`C:\Windows\LTSVC`), `$Script:CWAAInstallerTempPath` (`C:\Windows\Temp\LabTech`)
+- **Files:** `$Script:CWAAInstallPath` (`C:\Windows\LTSVC`), `$Script:CWAAInstallerTempPath` (`C:\Windows\Temp\LabTech`), `$Script:CWAAUpdateTempPath` (`C:\Windows\Temp\_LTUpdate`)
 - **Services:** `$Script:CWAAServiceNames` (`LTService`, `LTSvcMon`), plus `LabVNC` (remote control)
 - **Ports:** TCP 70, 80, 443, 8002 (server), 42000-42009 (local TrayPort)
 

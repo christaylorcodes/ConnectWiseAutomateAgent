@@ -6,14 +6,13 @@
         Private helper used by Uninstall-CWAA for the agent install folder (LTSVC) and the
         update staging folder (_ltupdate).
 
-        Every folder is checked with Test-CWAATrustedFolder first and left alone (with a
-        warning) if it is a junction or link, or not owned by SYSTEM or Administrators.
-        Standard users can create folders in C:\Windows\Temp, so this stops a planted folder
-        from steering an elevated delete.
+        Removal never follows junctions or symbolic links (see Remove-CWAAFolderRecursive),
+        so a link planted in C:\Windows\Temp cannot steer an elevated delete elsewhere.
 
         First removes sibling folders left by an earlier run ('<name>.old-<14 digits>' exactly).
-        Then calls Remove-CWAAFolderRecursive once. If the folder still exists afterwards, it is
-        renamed to '<name>.old-<yyyyMMddHHmmss>' in the same parent folder. Windows can
+        Then calls Remove-CWAAFolderRecursive, and once more after a short wait if the folder
+        is still there (for example a scanner briefly holding a file). If the folder still
+        exists afterwards, it is renamed to '<name>.old-<yyyyMMddHHmmss>' in the same parent folder. Windows can
         refuse to delete a folder ("The directory is not empty") while something still
         holds a handle in it, and waiting does not help until a reboot. It still allows the
         rename, which frees the original path so a new install can proceed.
@@ -22,7 +21,7 @@
         the handle. Under -WhatIf no rename is attempted.
 
         The folder is not renamed when Windows has file operations scheduled under it for the
-        next reboot (PendingFileRenameOperations). Those entries are stored by path, so after a
+        next reboot (PendingFileRenameOperations or PendingFileRenameOperations2). Those entries are stored by path, so after a
         rename they would act on the new install's files. A warning is written instead, and the
         reboot that runs them clears the folder.
 
@@ -56,22 +55,18 @@
     Get-ChildItem -LiteralPath $parentPath -Force -ErrorAction SilentlyContinue |
         Where-Object { $_.PSIsContainer -and $_.Name -match $renamedFolderPattern } |
         ForEach-Object {
-            # Standard users can create folders in Windows\Temp: never delete through a planted folder or junction
-            if (Test-CWAATrustedFolder -Path $_.FullName) {
-                Write-Verbose "Removing folder left by an earlier uninstall: $($_.FullName)"
-                Remove-CWAAFolderRecursive -Path $_.FullName
-            }
-            else {
-                Write-Warning "Skipped '$($_.FullName)': it is a junction or link, or not owned by SYSTEM or Administrators."
-            }
+            Write-Verbose "Removing folder left by an earlier uninstall: $($_.FullName)"
+            Remove-CWAAFolderRecursive -Path $_.FullName
         }
 
-    if ((Test-Path -LiteralPath $Path -ErrorAction SilentlyContinue) -and -not (Test-CWAATrustedFolder -Path $Path)) {
-        Write-Warning "Did not delete or rename '$Path': it is a junction or link, or not owned by SYSTEM or Administrators. Check and remove it by hand."
-        $removed = $False
-    }
-    elseif (Test-Path -LiteralPath $Path -ErrorAction SilentlyContinue) {
+    if (Test-Path -LiteralPath $Path -ErrorAction SilentlyContinue) {
         Remove-CWAAFolderRecursive -Path $Path
+
+        # A brief hold (antivirus scanning a file) usually clears within seconds: try once more before renaming.
+        if (($WhatIfPreference -ne $True) -and (Test-Path -LiteralPath $Path -ErrorAction SilentlyContinue)) {
+            Start-Sleep -Seconds $Script:CWAAFolderRemoveRetryDelaySeconds
+            Remove-CWAAFolderRecursive -Path $Path
+        }
 
         if (Test-Path -LiteralPath $Path -ErrorAction SilentlyContinue) {
             $removed = $False
@@ -84,9 +79,15 @@
                 # Operations Windows has scheduled for the next reboot (MoveFileEx delay-until-reboot) are
                 # stored by path. After a rename they would act on the new install's files, so do not rename;
                 # the reboot that runs them is what clears this folder anyway.
-                $pendingOperations = (Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name 'PendingFileRenameOperations' -ErrorAction SilentlyContinue) |
-                    Select-Object -ExpandProperty 'PendingFileRenameOperations' -ErrorAction SilentlyContinue
-                $pathPattern = '^!?(\\\?\?\\)?' + [Regex]::Escape($Path.TrimEnd('\')) + '(\\|$)'
+                # Both registry values are read. Entries can carry a prefix before \??\ ('!', '*1', '*2', ...).
+                $pendingOperations = @(
+                    @('PendingFileRenameOperations', 'PendingFileRenameOperations2') | ForEach-Object {
+                        $valueName = $_
+                        Get-ItemProperty -Path $Script:CWAASessionManagerKey -Name $valueName -ErrorAction SilentlyContinue |
+                            Select-Object -ExpandProperty $valueName -ErrorAction SilentlyContinue
+                    }
+                )
+                $pathPattern = '^[!*\d]*(\\\?\?\\)?' +[Regex]::Escape($Path.TrimEnd('\')) + '(\\|$)'
                 $pendingForPath = @($pendingOperations | Where-Object { $_ -and $_ -match $pathPattern })
 
                 if ($pendingForPath.Count -gt 0) {

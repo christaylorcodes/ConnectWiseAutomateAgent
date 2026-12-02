@@ -298,7 +298,7 @@
                 # Depth-first removal; a folder Windows will not delete is renamed to <name>.old-<timestamp>
                 # so a new install can use the path. Renamed folders from earlier runs are removed first.
                 $renamedFolders = @(
-                    @($BasePath, "${env:windir}\temp\_ltupdate") | ForEach-Object {
+                    @($BasePath, $Script:CWAAUpdateTempPath) | ForEach-Object {
                         Clear-CWAAAgentFolder -Path $_
                     } | Where-Object { $_.RenamedTo } | ForEach-Object { $_.RenamedTo }
                 )
@@ -346,8 +346,9 @@
                 # Post Uninstall Check: give lingering removals one 10-second grace period.
                 # The error names each leftover so a folder that could not be renamed can be told apart from a registry key.
                 $getRemnants = {
-                    @($Script:CWAAInstallPath, "${env:windir}\temp\_ltupdate", 'registry::HKLM\Software\LabTech\Service', 'registry::HKLM\Software\WOW6432Node\Labtech\Service') |
-                        Where-Object { Test-Path $_ }
+                    # $BasePath is the folder the cleanup above acted on; the registry can point it away from the default
+                    @($BasePath, $Script:CWAAInstallPath, $Script:CWAAUpdateTempPath, 'registry::HKLM\Software\LabTech\Service', 'registry::HKLM\Software\WOW6432Node\Labtech\Service') |
+                        Select-Object -Unique | Where-Object { Test-Path $_ }
                 }
                 $remnants = @(& $getRemnants)
                 If ($remnants.Count -gt 0) {

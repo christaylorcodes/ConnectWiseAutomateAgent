@@ -21,7 +21,7 @@ Remove-CWAAFolderRecursive is a private helper that removes a folder depth-first
 
 **Links are never followed.** The tree is walked with .NET (`DirectoryInfo.GetFileSystemInfos`), not `Get-ChildItem -Recurse` or `Remove-Item -Recurse`. A junction or symbolic link anywhere in the tree, including the root, is deleted as a link with the non-recursive `Directory.Delete`, and its target is left untouched. The module runs elevated, and some agent folders (such as `C:\Windows\Temp\_ltupdate`) can inherit permissions that let standard users create entries inside them, so following a planted link could delete files elsewhere.
 
-**Only trusted folders are walked.** Right before descending into any folder, the root included, it re-reads the folder's attributes and calls `Test-CWAATrustedFolder`. The folder must not be a link and must be owned by SYSTEM or Administrators. Standard users cannot delete or rename entries they do not own, so they cannot swap such a folder for a junction between the check and the walk. A folder that fails is only deleted as a single entry (which works only when it is empty), so its contents stay in place.
+Right before descending into any folder, the root included, it re-reads the folder's attributes, so a folder that has become a link since it was listed is not walked.
 
 Read-only attributes are cleared before deleting. All removal is best effort; items that cannot be deleted are skipped and logged to the debug stream. The caller's `$WhatIfPreference` and `$ConfirmPreference` propagate automatically through PowerShell's preference variable mechanism.
 

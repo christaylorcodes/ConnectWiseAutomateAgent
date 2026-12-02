@@ -19,17 +19,17 @@ Clear-CWAAAgentFolder -Path <String> [-WhatIf] [-Confirm] [<CommonParameters>]
 ## DESCRIPTION
 Clear-CWAAAgentFolder is a private helper used by `Uninstall-CWAA` for the agent install folder (`C:\Windows\LTSVC`) and the update staging folder (`C:\Windows\Temp\_ltupdate`).
 
-Before deleting or renaming any folder, it calls `Test-CWAATrustedFolder`. A folder that is a junction or symbolic link, or is not owned by SYSTEM (`S-1-5-18`) or Administrators (`S-1-5-32-544`), is left alone with a warning. Standard users can create folders in `C:\Windows\Temp`, so this stops a planted `_ltupdate.old-*` folder or junction from steering an elevated delete.
+Removal never follows junctions or symbolic links (see `Remove-CWAAFolderRecursive`), so a link planted in `C:\Windows\Temp` cannot steer an elevated delete elsewhere.
 
 1. Removes sibling folders left by an earlier run. Only names matching `<name>.old-<14 digits>` exactly are touched.
-2. Calls `Remove-CWAAFolderRecursive` once on the folder.
+2. Calls `Remove-CWAAFolderRecursive` on the folder. If the folder is still there, waits 2 seconds and calls it once more.
 3. If the folder still exists, renames it to `<name>.old-<yyyyMMddHHmmss>` in the same parent folder, writes a warning, and logs Event 1013.
 
 Windows can refuse to delete a folder ("The directory is not empty") while something still holds a handle in it, even when the folder looks empty. Waiting does not help; a reboot does. The rename is still allowed, and it frees the original path so a new install can proceed straight away. `Uninstall-CWAA` removes renamed folders on a later run, normally after a reboot has released them.
 
-There is no retry: in practice the handle is not released until a reboot.
+The single short retry covers a brief hold, such as antivirus scanning a file. A handle that outlasts it is in practice not released until a reboot.
 
-Before renaming, the helper checks `PendingFileRenameOperations` (file operations Windows has scheduled for the next reboot). If any entry points under the folder, it does not rename and writes a warning instead: the entries are stored by path, so after a rename they would act on the new install's files. The reboot that runs them clears the folder anyway.
+Before renaming, the helper checks `PendingFileRenameOperations` and `PendingFileRenameOperations2` (file operations Windows has scheduled for the next reboot). If any entry points under the folder, with or without a prefix such as `!` or `*1`, it does not rename and writes a warning instead: the entries are stored by path, so after a rename they would act on the new install's files. The reboot that runs them clears the folder anyway.
 
 Under `-WhatIf` no rename is attempted, because nothing was deleted.
 

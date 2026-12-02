@@ -78,6 +78,8 @@ function Initialize-CWAA {
     $Script:CWAARegistrySettings      = 'HKLM:\SOFTWARE\LabTech\Service\Settings'
     $Script:CWAAInstallPath           = "${env:windir}\LTSVC"
     $Script:CWAAInstallerTempPath     = "${env:windir}\Temp\LabTech"
+    $Script:CWAAUpdateTempPath        = "${env:windir}\Temp\_LTUpdate"
+    $Script:CWAASessionManagerKey     = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager'
     $Script:CWAAServiceNames          = @('LTService', 'LTSvcMon')
     # Server URL validation regex breakdown:
     #   ^(https?://)?                              -- optional http:// or https:// scheme
@@ -102,7 +104,7 @@ function Initialize-CWAA {
 
     # Installer artifact paths for cleanup (used by Clear-CWAAInstallerArtifacts)
     $Script:CWAAInstallerArtifactPaths = @(
-        "${env:windir}\Temp\_LTUpdate",
+        $Script:CWAAUpdateTempPath,
         "${env:windir}\Temp\Agent_Uninstall.exe",
         "${env:windir}\Temp\RemoteAgent.msi",
         "${env:windir}\Temp\Uninstall.exe",
@@ -126,6 +128,7 @@ function Initialize-CWAA {
     $Script:CWAATrayPortMax              = 42009
     $Script:CWAATrayPortDefault          = 42000
     $Script:CWAAUninstallWaitSeconds     = 10
+    $Script:CWAAFolderRemoveRetryDelaySeconds = 2   # Clear-CWAAAgentFolder: wait before the second delete attempt
     $Script:CWAAServiceWaitTimeoutSec    = 60    # 1 minute -- Start/Stop/Restart/Reset service waits
     $Script:CWAARedoSettleDelaySeconds   = 20    # Redo-CWAA settling delay between uninstall and reinstall
 

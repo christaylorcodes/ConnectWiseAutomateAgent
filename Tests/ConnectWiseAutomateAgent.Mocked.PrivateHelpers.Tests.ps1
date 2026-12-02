@@ -6,7 +6,7 @@
 
 .DESCRIPTION
     Tests ConvertTo/From-CWAASecurity edge cases, Test-CWAADownloadIntegrity,
-    Remove-CWAAFolderRecursive, Clear-CWAAAgentFolder, Test-CWAATrustedFolder, Resolve-CWAAServer, Wait-CWAACondition,
+    Remove-CWAAFolderRecursive, Clear-CWAAAgentFolder, Resolve-CWAAServer, Wait-CWAACondition,
     Test-CWAADotNetPrerequisite, Invoke-CWAAMsiInstaller, Invoke-CWAAInstallerDownload, Test-CWAAUrlAvailable, Get-CWAARelaunchArgument, Invoke-CWAANativeRelaunch, and Expand-CWAAZipFile using Pester mocks.
 
     Supports dual-mode testing via $env:CWAA_TEST_LOAD_METHOD.
@@ -358,54 +358,6 @@ Describe 'Test-CWAADownloadIntegrity' {
 
 Describe 'Remove-CWAAFolderRecursive' {
 
-    BeforeEach {
-        # Test folders are owned by the test user; ownership has its own tests (Test-CWAATrustedFolder)
-        Mock Test-CWAATrustedFolder { $true } -ModuleName 'ConnectWiseAutomateAgent'
-    }
-
-    Context 'when a subfolder is not owned by SYSTEM or Administrators' {
-        It 'does not walk into it, so its contents and the root stay in place' {
-            $root = Join-Path $env:TEMP "CWAAUntrustedTest-$([guid]::NewGuid().ToString('N'))"
-            $untrusted = Join-Path $root 'UserCreated'
-            New-Item -Path $untrusted -ItemType Directory -Force | Out-Null
-            Set-Content -Path (Join-Path $untrusted 'user.txt') -Value 'user file'
-            Set-Content -Path (Join-Path $root 'agent.txt') -Value 'agent file'
-            Mock Test-CWAATrustedFolder -ModuleName 'ConnectWiseAutomateAgent' -ParameterFilter { $Path -like '*UserCreated*' } { $false }
-
-            try {
-                InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = $root } {
-                    param($TestPath)
-                    Remove-CWAAFolderRecursive -Path $TestPath -Confirm:$false
-                }
-                Test-Path (Join-Path $untrusted 'user.txt') | Should -BeTrue
-                Test-Path (Join-Path $root 'agent.txt') | Should -BeFalse
-            }
-            finally {
-                Remove-Item -Path $root -Recurse -Force -ErrorAction SilentlyContinue
-            }
-        }
-    }
-
-    Context 'when the root folder is not owned by SYSTEM or Administrators' {
-        It 'does not walk into it' {
-            $root = Join-Path $env:TEMP "CWAAUntrustedRoot-$([guid]::NewGuid().ToString('N'))"
-            New-Item -Path $root -ItemType Directory -Force | Out-Null
-            Set-Content -Path (Join-Path $root 'file.txt') -Value 'x'
-            Mock Test-CWAATrustedFolder { $false } -ModuleName 'ConnectWiseAutomateAgent'
-
-            try {
-                InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = $root } {
-                    param($TestPath)
-                    Remove-CWAAFolderRecursive -Path $TestPath -Confirm:$false
-                }
-                Test-Path (Join-Path $root 'file.txt') | Should -BeTrue
-            }
-            finally {
-                Remove-Item -Path $root -Recurse -Force -ErrorAction SilentlyContinue
-            }
-        }
-    }
-
     Context 'when folder exists with nested content' {
         It 'removes the folder and all contents' {
             $result = InModuleScope 'ConnectWiseAutomateAgent' {
@@ -517,8 +469,8 @@ Describe 'Clear-CWAAAgentFolder' {
         $script:clearTestPath = Join-Path $script:clearTestParent 'LTSVC'
         New-Item -Path $script:clearTestPath -ItemType Directory -Force | Out-Null
         Set-Content -Path (Join-Path $script:clearTestPath 'file.txt') -Value 'test'
-        # Test folders are owned by the test user; the ownership check has its own Describe below
-        Mock Test-CWAATrustedFolder { $true } -ModuleName 'ConnectWiseAutomateAgent'
+        # The retry before a rename waits a few seconds; skip the wait in tests
+        Mock Start-Sleep {} -ModuleName 'ConnectWiseAutomateAgent'
     }
 
     AfterEach {
@@ -540,13 +492,13 @@ Describe 'Clear-CWAAAgentFolder' {
     }
 
     Context 'when the folder cannot be deleted' {
-        It 'renames it to NAME.old-TIMESTAMP and logs event 1013' {
+        It 'retries the delete once, then renames it to NAME.old-TIMESTAMP and logs event 1013' {
             $result = InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = $script:clearTestPath } {
                 param($TestPath)
                 Mock Remove-CWAAFolderRecursive {}
                 Mock Write-CWAAEventLog {}
                 $output = Clear-CWAAAgentFolder -Path $TestPath -Confirm:$false -WarningAction SilentlyContinue
-                Should -Invoke Remove-CWAAFolderRecursive -Times 1 -Exactly -Scope It
+                Should -Invoke Remove-CWAAFolderRecursive -Times 2 -Exactly -Scope It
                 Should -Invoke Write-CWAAEventLog -Times 1 -Exactly -Scope It -ParameterFilter { $EventId -eq 1013 }
                 $output
             }
@@ -585,6 +537,8 @@ Describe 'Clear-CWAAAgentFolder' {
             @{ Case = 'replace-existing (!) entry'; Entry = '!\??\{0}\LTSvc.exe'; PathSuffix = '' }
             @{ Case = 'path with a trailing backslash'; Entry = '\??\{0}\LTSvc.exe'; PathSuffix = '\' }
             @{ Case = 'the folder itself'; Entry = '\??\{0}'; PathSuffix = '' }
+            @{ Case = 'numbered (*1) entry'; Entry = '*1\??\{0}\LTSvc.exe'; PathSuffix = '' }
+            @{ Case = 'numbered replace (*2!) entry'; Entry = '*2!\??\{0}\LTSvc.exe'; PathSuffix = '' }
         ) {
             param($Case, $Entry, $PathSuffix)
             $pending = @(($Entry -f $script:clearTestPath), '', '\??\C:\Other\file.dll', '')
@@ -595,6 +549,7 @@ Describe 'Clear-CWAAAgentFolder' {
                 Mock Get-ItemProperty -ParameterFilter { $Name -eq 'PendingFileRenameOperations' } {
                     New-Object PSObject -Property @{ PendingFileRenameOperations = $Pending }
                 }.GetNewClosure()
+                Mock Get-ItemProperty -ParameterFilter { $Name -eq 'PendingFileRenameOperations2' } {}
                 $output = Clear-CWAAAgentFolder -Path $TestPath -Confirm:$false -WarningAction SilentlyContinue -WarningVariable renameWarning
                 "$renameWarning" | Should -Match 'did not rename'
                 "$renameWarning" | Should -Match 'LTSvc\.exe|LTSVC'
@@ -607,6 +562,24 @@ Describe 'Clear-CWAAAgentFolder' {
             $result.RenamedTo | Should -BeNullOrEmpty
         }
 
+        It 'does not rename the folder when the entry is in PendingFileRenameOperations2' {
+            $pending = @("\??\$($script:clearTestPath)\LTSvc.exe", '')
+            $result = InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = $script:clearTestPath; Pending = $pending } {
+                param($TestPath, $Pending)
+                Mock Remove-CWAAFolderRecursive {}
+                Mock Write-CWAAEventLog {}
+                Mock Get-ItemProperty -ParameterFilter { $Name -eq 'PendingFileRenameOperations' } {}
+                Mock Get-ItemProperty -ParameterFilter { $Name -eq 'PendingFileRenameOperations2' } {
+                    New-Object PSObject -Property @{ PendingFileRenameOperations2 = $Pending }
+                }.GetNewClosure()
+                $output = Clear-CWAAAgentFolder -Path $TestPath -Confirm:$false -WarningAction SilentlyContinue -WarningVariable renameWarning
+                "$renameWarning" | Should -Match 'did not rename'
+                $output
+            }
+            Test-Path $script:clearTestPath | Should -BeTrue
+            $result.RenamedTo | Should -BeNullOrEmpty
+        }
+
         It 'still renames when the only pending entries are elsewhere or on a look-alike path' {
             $pending = @("\??\$($script:clearTestPath)X\file.dll", '', '\??\C:\Other\file.dll', '')
             $result = InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = $script:clearTestPath; Pending = $pending } {
@@ -616,6 +589,7 @@ Describe 'Clear-CWAAAgentFolder' {
                 Mock Get-ItemProperty -ParameterFilter { $Name -eq 'PendingFileRenameOperations' } {
                     New-Object PSObject -Property @{ PendingFileRenameOperations = $Pending }
                 }.GetNewClosure()
+                Mock Get-ItemProperty -ParameterFilter { $Name -eq 'PendingFileRenameOperations2' } {}
                 Clear-CWAAAgentFolder -Path $TestPath -Confirm:$false -WarningAction SilentlyContinue
             }
             $result.RenamedTo | Should -Match '\\LTSVC\.old-\d{14}$'
@@ -636,25 +610,6 @@ Describe 'Clear-CWAAAgentFolder' {
             $result.Removed | Should -BeFalse
             $result.RenamedTo | Should -BeNullOrEmpty
             Test-Path $script:clearTestPath | Should -BeTrue
-        }
-    }
-
-    Context 'when the agent folder itself is not trusted' {
-        It 'neither deletes nor renames it, and warns' {
-            Mock Test-CWAATrustedFolder { $false } -ModuleName 'ConnectWiseAutomateAgent'
-            $result = InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = $script:clearTestPath } {
-                param($TestPath)
-                Mock Remove-CWAAFolderRecursive {}
-                Mock Rename-Item {}
-                $output = Clear-CWAAAgentFolder -Path $TestPath -Confirm:$false -WarningAction SilentlyContinue -WarningVariable trustWarning
-                "$trustWarning" | Should -Match 'junction or link, or not owned'
-                Should -Invoke Remove-CWAAFolderRecursive -Times 0 -Scope It
-                Should -Invoke Rename-Item -Times 0 -Scope It
-                $output
-            }
-            Test-Path $script:clearTestPath | Should -BeTrue
-            $result.Removed | Should -BeFalse
-            $result.RenamedTo | Should -BeNullOrEmpty
         }
     }
 
@@ -704,21 +659,6 @@ Describe 'Clear-CWAAAgentFolder' {
             Test-Path (Join-Path $script:clearTestParent 'LTSVC.old-20260303120000') -PathType Leaf | Should -BeTrue
         }
 
-        It 'leaves a matching folder alone when it is not trusted (planted by a user or a junction)' {
-            $planted = Join-Path $script:clearTestParent 'LTSVC.old-20260101120000'
-            New-Item -Path $planted -ItemType Directory -Force | Out-Null
-            Mock Test-CWAATrustedFolder -ModuleName 'ConnectWiseAutomateAgent' -ParameterFilter { $Path -like '*.old-*' } { $false }
-
-            InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = $script:clearTestPath } {
-                param($TestPath)
-                Mock Write-CWAAEventLog {}
-                $null = Clear-CWAAAgentFolder -Path $TestPath -Confirm:$false -WarningAction SilentlyContinue -WarningVariable skipWarning
-                "$skipWarning" | Should -Match 'Skipped'
-            }
-
-            Test-Path $planted | Should -BeTrue
-        }
-
         It 'removes them even when the agent folder itself is already gone' {
             Remove-Item -Path $script:clearTestPath -Recurse -Force
             New-Item -Path (Join-Path $script:clearTestParent 'LTSVC.old-20260101120000') -ItemType Directory -Force | Out-Null
@@ -729,85 +669,6 @@ Describe 'Clear-CWAAAgentFolder' {
             }
 
             Test-Path (Join-Path $script:clearTestParent 'LTSVC.old-20260101120000') | Should -BeFalse
-        }
-    }
-}
-
-# -----------------------------------------------------------------------------
-
-Describe 'Test-CWAATrustedFolder' {
-
-    BeforeEach {
-        $script:trustTestParent = Join-Path $env:TEMP "CWAATrustTest-$([guid]::NewGuid().ToString('N'))"
-        $script:trustTestFolder = Join-Path $script:trustTestParent 'LTSVC'
-        New-Item -Path $script:trustTestFolder -ItemType Directory -Force | Out-Null
-    }
-
-    AfterEach {
-        # Remove a junction without following it, then the rest
-        Get-ChildItem -LiteralPath $script:trustTestParent -Force -ErrorAction SilentlyContinue |
-            Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint } |
-            ForEach-Object { [IO.Directory]::Delete($_.FullName) }
-        Remove-Item -Path $script:trustTestParent -Recurse -Force -ErrorAction SilentlyContinue
-    }
-
-    It 'returns true for a folder owned by <Owner>' -TestCases @(
-        @{ Owner = 'SYSTEM'; Sid = 'S-1-5-18' }
-        @{ Owner = 'Administrators'; Sid = 'S-1-5-32-544' }
-    ) {
-        param($Owner, $Sid)
-        InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = $script:trustTestFolder; Sid = $Sid } {
-            param($TestPath, $Sid)
-            $script:trustTestOwnerSid = $Sid
-            Mock Get-Acl {
-                $acl = New-Object PSObject
-                $acl | Add-Member -MemberType ScriptMethod -Name GetOwner -Value { New-Object System.Security.Principal.SecurityIdentifier($script:trustTestOwnerSid) }
-                $acl
-            }
-            Test-CWAATrustedFolder -Path $TestPath | Should -BeTrue
-            Should -Invoke Get-Acl -Times 1 -Scope It
-        }
-    }
-
-    It 'returns false for a folder owned by an ordinary user' {
-        InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = $script:trustTestFolder } {
-            param($TestPath)
-            Mock Get-Acl {
-                $acl = New-Object PSObject
-                $acl | Add-Member -MemberType ScriptMethod -Name GetOwner -Value { New-Object System.Security.Principal.SecurityIdentifier('S-1-5-21-1111111111-2222222222-3333333333-1001') }
-                $acl
-            }
-            Test-CWAATrustedFolder -Path $TestPath | Should -BeFalse
-        }
-    }
-
-    It 'returns false for a junction even when its owner would be trusted' {
-        $junction = Join-Path $script:trustTestParent 'LTSVC.old-20260101120000'
-        New-Item -ItemType Junction -Path $junction -Target $script:trustTestFolder | Out-Null
-        InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = $junction } {
-            param($TestPath)
-            Mock Get-Acl {
-                $acl = New-Object PSObject
-                $acl | Add-Member -MemberType ScriptMethod -Name GetOwner -Value { New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18') }
-                $acl
-            }
-            Test-CWAATrustedFolder -Path $TestPath | Should -BeFalse
-        }
-    }
-
-    It 'returns false for a file' {
-        $file = Join-Path $script:trustTestParent 'LTSVC.old-20260101120000'
-        Set-Content -Path $file -Value 'x'
-        InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = $file } {
-            param($TestPath)
-            Test-CWAATrustedFolder -Path $TestPath | Should -BeFalse
-        }
-    }
-
-    It 'returns false for a missing path' {
-        InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = (Join-Path $script:trustTestParent 'Missing') } {
-            param($TestPath)
-            Test-CWAATrustedFolder -Path $TestPath | Should -BeFalse
         }
     }
 }

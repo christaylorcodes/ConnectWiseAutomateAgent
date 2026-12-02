@@ -306,7 +306,7 @@ flowchart TD
     D3 --> D4[msiexec /x Agent_Uninstall.msi /qn]
     D4 --> D5[Execute Agent_Uninstall.exe]
     D5 --> D6["sc.exe delete — LTService,<br/>LTSvcMon, LabVNC"]
-    D6 --> D7["Clear-CWAAAgentFolder — install path + _ltupdate:<br/>remove earlier .old-* folders, delete,<br/>rename to .old-timestamp if Windows refuses (Event 1013),<br/>unless reboot file operations are pending under it"]
+    D6 --> D7["Clear-CWAAAgentFolder — install path + _ltupdate:<br/>remove earlier .old-* folders, delete (one short retry),<br/>rename to .old-timestamp if Windows refuses (Event 1013),<br/>unless reboot file operations are pending under it"]
     D7 --> D8[Remove MSI file<br/>retry up to 4 times]
     D8 --> D9[Remove 30+ registry keys<br/>depth-first removal]
     D9 --> D10{Remnants<br/>detected?}
