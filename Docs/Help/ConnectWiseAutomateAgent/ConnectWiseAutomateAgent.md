@@ -5,7 +5,7 @@ HelpInfoUri:
 Locale: en-US
 Module Guid: 37424fc5-48d4-4d15-8b19-e1c2bf4bab67
 Module Name: ConnectWiseAutomateAgent
-ms.date: 11/10/2026
+ms.date: 12/02/2026
 PlatyPS schema version: 2024-05-01
 title: ConnectWiseAutomateAgent Module
 ---
@@ -109,6 +109,10 @@ Renames the Automate agent entry in the Add/Remove Programs list.
 ### [Repair-CWAA](Repair-CWAA.md)
 
 Performs escalating remediation of the ConnectWise Automate agent.
+
+### [Repair-CWAAEmptyMac](Repair-CWAAEmptyMac.md)
+
+Gets an agent signed up when a network adapter with no MAC address blocks it, by disabling that adapter until the agent has an ID.
 
 ### [Reset-CWAA](Reset-CWAA.md)
 

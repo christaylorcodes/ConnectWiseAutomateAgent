@@ -103,7 +103,8 @@
 
                 $allProcesses | Where-Object {
                     $_.Name -match '^(powershell|pwsh)\.exe$' -and
-                    $_.CommandLine -match 'Repair-(CWAA|LTService)' -and
+                    # \b so Repair-CWAAEmptyMac, which may have network adapters disabled, is left alone
+                    $_.CommandLine -match 'Repair-(CWAA|LTService)\b' -and
                     $protectedProcessIds -notcontains $_.ProcessId
                 } | ForEach-Object {
                     Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue

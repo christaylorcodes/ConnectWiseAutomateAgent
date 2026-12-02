@@ -37,6 +37,9 @@
         Skips .NET Framework 3.5 and 2.0 prerequisite checks during reinstallation.
     .PARAMETER Force
         Forces reinstallation even when a probe agent is detected.
+    .PARAMETER DisableMacLessAdapters
+        Passed to Install-CWAA: if the sign-up fails because a network adapter with no MAC address
+        holds the preferred route, disables that adapter until the agent signs up.
     .EXAMPLE
         Redo-CWAA
         Reinstalls the agent using settings from the current installation registry.
@@ -79,7 +82,8 @@
         [AllowNull()]
         [string]$Rename,
         [switch]$SkipDotNet,
-        [switch]$Force
+        [switch]$Force,
+        [switch]$DisableMacLessAdapters
     )
 
     Begin {
@@ -169,6 +173,7 @@
             SkipDotNet = $SkipDotNet
             Force      = $True
         }
+        if ($DisableMacLessAdapters) { $installParameters.DisableMacLessAdapters = $True }
         if ($PSCmdlet.ParameterSetName -eq 'installertoken') {
             $installParameters.InstallerToken = $InstallerToken
         }

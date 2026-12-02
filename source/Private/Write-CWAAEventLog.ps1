@@ -15,6 +15,7 @@
           1000-1039  Installation (Install, Uninstall, Redo, Update)
           2000-2029  Service Control (Start, Stop, Restart)
           2030-2039  Dependency Services (winmgmt/WMI auto-start + start)
+          2040-2049  Empty MAC repair (Repair-CWAAEmptyMac)
           3000-3069  Configuration (Reset, Backup, Proxy, LogLevel, AddRemove)
           4000-4039  Health/Monitoring (Repair, Register/Unregister task, 4022/4023 register failures)
     .NOTES

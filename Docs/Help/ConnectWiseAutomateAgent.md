@@ -21,6 +21,7 @@ PowerShell module for managing the ConnectWise Automate (formerly LabTech) Windo
 | [Stop-CWAA](ConnectWiseAutomateAgent/Stop-CWAA.md) | Stops the ConnectWise Automate agent services. |
 | [Restart-CWAA](ConnectWiseAutomateAgent/Restart-CWAA.md) | Restarts the ConnectWise Automate agent services. |
 | [Repair-CWAA](ConnectWiseAutomateAgent/Repair-CWAA.md) | Performs escalating remediation of the ConnectWise Automate agent. |
+| [Repair-CWAAEmptyMac](ConnectWiseAutomateAgent/Repair-CWAAEmptyMac.md) | Gets an agent signed up when a network adapter with no MAC address blocks it, by disabling that adapter until the agent has an ID. |
 
 ## Agent Settings & Backup
 

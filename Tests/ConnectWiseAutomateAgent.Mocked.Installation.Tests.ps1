@@ -364,13 +364,15 @@ Describe 'Repair-CWAA' {
     }
 
     Context 'when another repair is already running' {
-        It 'terminates duplicates under either host and either command name, and nothing else' {
+        It 'terminates duplicates under either host and either command name, and nothing else (not Repair-CWAAEmptyMac)' {
             InModuleScope 'ConnectWiseAutomateAgent' {
                 Mock Get-CimInstance {
                     [PSCustomObject]@{ Name = 'powershell.exe'; ProcessId = 111111; CommandLine = 'powershell.exe -Command Repair-CWAA' }
                     [PSCustomObject]@{ Name = 'pwsh.exe'; ProcessId = 222222; CommandLine = 'pwsh.exe -Command Repair-LTService' }
                     [PSCustomObject]@{ Name = 'pwsh.exe'; ProcessId = 333333; CommandLine = 'pwsh.exe -File Unrelated.ps1' }
                     [PSCustomObject]@{ Name = 'notepad.exe'; ProcessId = 444444; CommandLine = 'notepad.exe Repair-CWAA.txt' }
+                    # May have network adapters disabled; killing it would leave them off
+                    [PSCustomObject]@{ Name = 'powershell.exe'; ProcessId = 888888; CommandLine = 'powershell.exe -Command Repair-CWAAEmptyMac' }
                 }
                 Mock Confirm-CWAADependencyService {}
                 Mock Stop-Process {}

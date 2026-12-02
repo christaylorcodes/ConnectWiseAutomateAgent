@@ -54,6 +54,7 @@ BeforeDiscovery {
         'Test-CWAAServerConnectivity'
         'Test-CWAAHealth'
         'Repair-CWAA'
+        'Repair-CWAAEmptyMac'
         'Register-CWAAHealthCheckTask'
         'Unregister-CWAAHealthCheckTask'
         'ConvertTo-CWAAScriptOutput'
@@ -96,6 +97,7 @@ BeforeDiscovery {
         'Test-LTServerConnectivity'
         'Test-LTHealth'
         'Repair-LTService'
+        'Repair-LTEmptyMac'
         'Register-LTHealthCheckTask'
         'Unregister-LTHealthCheckTask'
         'ConvertTo-AutomateOutput'
@@ -481,6 +483,7 @@ Describe 'Function Structure' {
             'Update-CWAA'
             'Reset-CWAA'
             'Restart-CWAA'
+            'Repair-CWAAEmptyMac'
             'Start-CWAA'
             'Stop-CWAA'
         ) {

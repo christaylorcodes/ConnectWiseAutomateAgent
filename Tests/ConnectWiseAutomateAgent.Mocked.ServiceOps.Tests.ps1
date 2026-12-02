@@ -6,7 +6,7 @@
 
 .DESCRIPTION
     Tests Get-CWAAProxy, Restart-CWAA, Stop-CWAA, Start-CWAA, Reset-CWAA,
-    and Redo-CWAA using Pester mocks.
+    Redo-CWAA and Repair-CWAAEmptyMac using Pester mocks.
 
     Supports dual-mode testing via $env:CWAA_TEST_LOAD_METHOD.
 
@@ -476,6 +476,207 @@ Describe 'Redo-CWAA' {
             Redo-CWAA -InstallerToken 'abc123' -Backup -Confirm:$false -ErrorAction SilentlyContinue
 
             Should -Invoke New-CWAABackup -Times 1 -Scope It
+        }
+    }
+}
+
+# -----------------------------------------------------------------------------
+
+Describe 'Repair-CWAAEmptyMac' {
+
+    BeforeEach {
+        # State the mocks read and record. Global, because the mocks run in the module's scope.
+        $global:CWAATest = @{
+            AgentId        = '-1'
+            Registered     = $true
+            EnableResult   = 0
+            CreateExitCode = 0
+            AdapterCalls   = New-Object System.Collections.ArrayList
+            TaskXml        = $null
+            TaskDeleted    = $false
+            Adapters       = @(
+                [PSCustomObject]@{ Name = 'NordLynx'; DeviceID = '30'; HasMac = $false; DefaultRouteMetric = 6; SplitDefaultRoute = $false }
+                [PSCustomObject]@{ Name = 'Wi-Fi'; DeviceID = '1'; HasMac = $true; DefaultRouteMetric = 30; SplitDefaultRoute = $false }
+            )
+        }
+
+        Mock -ModuleName 'ConnectWiseAutomateAgent' Get-CWAAInfo { [PSCustomObject]@{ ID = $global:CWAATest.AgentId; MAC = '' } }
+        Mock -ModuleName 'ConnectWiseAutomateAgent' Test-CWAAServiceExists { $true }
+        Mock -ModuleName 'ConnectWiseAutomateAgent' Get-CWAAConnectedAdapter { $global:CWAATest.Adapters }
+        Mock -ModuleName 'ConnectWiseAutomateAgent' Get-CWAAWmiObject {
+            $deviceId = [regex]::Match($Query, "DeviceID='(\d+)'").Groups[1].Value
+            $wmiAdapter = [PSCustomObject]@{ DeviceID = $deviceId }
+            $wmiAdapter | Add-Member -MemberType ScriptMethod -Name Disable -Value {
+                $null = $global:CWAATest.AdapterCalls.Add("Disable $($this.DeviceID)")
+                [PSCustomObject]@{ ReturnValue = 0 }
+            }
+            $wmiAdapter | Add-Member -MemberType ScriptMethod -Name Enable -Value {
+                $null = $global:CWAATest.AdapterCalls.Add("Enable $($this.DeviceID)")
+                [PSCustomObject]@{ ReturnValue = $global:CWAATest.EnableResult }
+            }
+            $wmiAdapter
+        }
+        Mock -ModuleName 'ConnectWiseAutomateAgent' schtasks {
+            if ($args -contains '/CREATE') {
+                $xmlPath = $args[[array]::IndexOf($args, '/XML') + 1]
+                $global:CWAATest.TaskXml = [xml](Get-Content -LiteralPath $xmlPath -Raw)
+                $global:LASTEXITCODE = $global:CWAATest.CreateExitCode
+            }
+            elseif ($args -contains '/DELETE') {
+                $global:CWAATest.TaskDeleted = $true
+                $global:LASTEXITCODE = 0
+            }
+        }
+        Mock -ModuleName 'ConnectWiseAutomateAgent' Start-Sleep {}
+        Mock -ModuleName 'ConnectWiseAutomateAgent' Restart-CWAA {
+            $null = $global:CWAATest.AdapterCalls.Add('Restart')
+        }
+        Mock -ModuleName 'ConnectWiseAutomateAgent' Wait-CWAACondition {
+            if ($global:CWAATest.Registered) { $global:CWAATest.AgentId = '100833' }
+            $global:CWAATest.Registered
+        }
+        Mock -ModuleName 'ConnectWiseAutomateAgent' Write-CWAAEventLog {}
+    }
+
+    AfterEach {
+        Remove-Variable -Name 'CWAATest' -Scope Global -ErrorAction SilentlyContinue
+    }
+
+    It 'makes no change when the agent already has an ID' {
+        $global:CWAATest.AgentId = '100833'
+        $result = Repair-CWAAEmptyMac -Confirm:$false
+        $result.Action | Should -Be 'None'
+        $result.Success | Should -BeTrue
+        $result.AgentId | Should -Be '100833'
+        Should -Invoke -ModuleName 'ConnectWiseAutomateAgent' Get-CWAAConnectedAdapter -Times 0 -Scope It
+        Should -Invoke -ModuleName 'ConnectWiseAutomateAgent' schtasks -Times 0 -Scope It
+    }
+
+    It 'writes an error and disables nothing when no adapter without a MAC has a default route' {
+        $global:CWAATest.Adapters = @($global:CWAATest.Adapters[1])
+        $result = Repair-CWAAEmptyMac -Confirm:$false -ErrorVariable repairErrors -ErrorAction SilentlyContinue
+        "$repairErrors" | Should -Match 'no connected network adapter without a MAC address'
+        $result.Action | Should -Be 'None'
+        $result.Success | Should -BeFalse
+        $global:CWAATest.AdapterCalls | Should -HaveCount 0
+        Should -Invoke -ModuleName 'ConnectWiseAutomateAgent' schtasks -Times 0 -Scope It
+    }
+
+    It 'writes an error and disables nothing when no adapter with a MAC has a default route' {
+        $global:CWAATest.Adapters[1].DefaultRouteMetric = $null
+        $result = Repair-CWAAEmptyMac -Confirm:$false -ErrorVariable repairErrors -ErrorAction SilentlyContinue
+        "$repairErrors" | Should -Match 'offline'
+        $result.Success | Should -BeFalse
+        $global:CWAATest.AdapterCalls | Should -HaveCount 0
+        Should -Invoke -ModuleName 'ConnectWiseAutomateAgent' schtasks -Times 0 -Scope It
+    }
+
+    It 'disables the adapter, restarts, waits for the ID, enables it again and removes the safety task' {
+        $result = Repair-CWAAEmptyMac -Confirm:$false
+        $result.Success | Should -BeTrue
+        $result.Action | Should -Be 'DisabledAdapters'
+        $result.AgentId | Should -Be '100833'
+        @($result.AdaptersDisabled) | Should -Be @('NordLynx')
+        @($global:CWAATest.AdapterCalls) | Should -Be @('Disable 30', 'Restart', 'Enable 30')
+        $global:CWAATest.TaskDeleted | Should -BeTrue
+        Should -Invoke -ModuleName 'ConnectWiseAutomateAgent' Wait-CWAACondition -Times 1 -Exactly -Scope It -ParameterFilter { $TimeoutSeconds -eq 600 }
+        Should -Invoke -ModuleName 'ConnectWiseAutomateAgent' Write-CWAAEventLog -Times 1 -Scope It -ParameterFilter { $EventId -eq 2040 }
+        Should -Invoke -ModuleName 'ConnectWiseAutomateAgent' Write-CWAAEventLog -Times 1 -Scope It -ParameterFilter { $EventId -eq 2041 }
+    }
+
+    It 'registers a safety task that runs late after sleep, at an ISO start time, and enables the adapter' {
+        $null = Repair-CWAAEmptyMac -TimeoutSeconds 300 -Confirm:$false
+        $task = $global:CWAATest.TaskXml
+        $task | Should -Not -BeNullOrEmpty
+        $task.Task.Settings.StartWhenAvailable | Should -Be 'true'
+        $task.Task.Principals.Principal.UserId | Should -Be 'S-1-5-18'
+        $startBoundary = $task.Task.Triggers.TimeTrigger.StartBoundary
+        $startBoundary | Should -Match '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$'
+        $startTime = [datetime]::ParseExact($startBoundary, 'yyyy-MM-ddTHH:mm:ss', [System.Globalization.CultureInfo]::InvariantCulture)
+        ($startTime - (Get-Date)).TotalSeconds | Should -BeGreaterThan 500
+        ($startTime - (Get-Date)).TotalSeconds | Should -BeLessThan 700
+        $encodedScript = ($task.Task.Actions.Exec.Arguments -split ' ')[-1]
+        $safetyScript = [System.Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($encodedScript))
+        $safetyScript | Should -Match "@\('30'\)"
+        $safetyScript | Should -Match 'Enable\(\)'
+        $safetyScript | Should -Match '/DELETE'
+    }
+
+    It 'enables the adapter again and reports a failure when the agent does not sign up in time' {
+        $global:CWAATest.Registered = $false
+        $result = Repair-CWAAEmptyMac -Confirm:$false -ErrorVariable repairErrors -ErrorAction SilentlyContinue
+        $result.Success | Should -BeFalse
+        "$repairErrors" | Should -Match 'did not sign up'
+        @($global:CWAATest.AdapterCalls) | Should -Contain 'Enable 30'
+        $global:CWAATest.TaskDeleted | Should -BeTrue
+        Should -Invoke -ModuleName 'ConnectWiseAutomateAgent' Write-CWAAEventLog -Times 1 -Scope It -ParameterFilter { $EventId -eq 2042 }
+    }
+
+    It 'enables the adapter again when the restart throws' {
+        Mock -ModuleName 'ConnectWiseAutomateAgent' Restart-CWAA { throw 'Service did not stop' }
+        $result = Repair-CWAAEmptyMac -Confirm:$false -ErrorVariable repairErrors -ErrorAction SilentlyContinue
+        $result.Success | Should -BeFalse
+        "$repairErrors" | Should -Match 'Service did not stop'
+        @($global:CWAATest.AdapterCalls) | Should -Be @('Disable 30', 'Enable 30')
+        $global:CWAATest.TaskDeleted | Should -BeTrue
+    }
+
+    It 'keeps the safety task and logs 2043 when the adapter cannot be enabled again' {
+        $global:CWAATest.EnableResult = 5
+        $null = Repair-CWAAEmptyMac -Confirm:$false -ErrorVariable repairErrors -ErrorAction SilentlyContinue
+        "$repairErrors" | Should -Match "Failed to enable network adapter 'NordLynx'"
+        $global:CWAATest.TaskDeleted | Should -BeFalse
+        Should -Invoke -ModuleName 'ConnectWiseAutomateAgent' Write-CWAAEventLog -Times 1 -Scope It -ParameterFilter { $EventId -eq 2043 -and $EntryType -eq 'Error' }
+    }
+
+    It 'disables nothing when the safety task cannot be registered' {
+        $global:CWAATest.CreateExitCode = 1
+        $result = Repair-CWAAEmptyMac -Confirm:$false -ErrorVariable repairErrors -ErrorAction SilentlyContinue
+        "$repairErrors" | Should -Match 'no adapter was disabled'
+        $result.Action | Should -Be 'None'
+        $global:CWAATest.AdapterCalls | Should -HaveCount 0
+    }
+
+    It 'makes no changes with -WhatIf' {
+        $result = Repair-CWAAEmptyMac -WhatIf
+        $result.Action | Should -Be 'None'
+        $global:CWAATest.AdapterCalls | Should -HaveCount 0
+        Should -Invoke -ModuleName 'ConnectWiseAutomateAgent' schtasks -Times 0 -Scope It
+        Should -Invoke -ModuleName 'ConnectWiseAutomateAgent' Restart-CWAA -Times 0 -Scope It
+    }
+
+    It 'is available as Repair-LTEmptyMac' {
+        (Get-Alias 'Repair-LTEmptyMac').ResolvedCommand.Name | Should -Be 'Repair-CWAAEmptyMac'
+    }
+}
+
+Describe 'Redo-CWAA -DisableMacLessAdapters' {
+
+    It 'passes -DisableMacLessAdapters to Install-CWAA' {
+        InModuleScope 'ConnectWiseAutomateAgent' {
+            Mock Get-CWAAInfo { [PSCustomObject]@{ Server = @('automate.example.com'); LocationID = '1' } }
+            Mock Get-CWAAInfoBackup { return $null }
+            Mock Uninstall-CWAA {}
+            Mock Install-CWAA {}
+            Mock Start-Sleep {}
+
+            Redo-CWAA -InstallerToken 'abc123' -DisableMacLessAdapters -Confirm:$false -ErrorAction SilentlyContinue
+
+            Should -Invoke Install-CWAA -Times 1 -Exactly -Scope It -ParameterFilter { $DisableMacLessAdapters -eq $true }
+        }
+    }
+
+    It 'does not pass it when not set' {
+        InModuleScope 'ConnectWiseAutomateAgent' {
+            Mock Get-CWAAInfo { [PSCustomObject]@{ Server = @('automate.example.com'); LocationID = '1' } }
+            Mock Get-CWAAInfoBackup { return $null }
+            Mock Uninstall-CWAA {}
+            Mock Install-CWAA {}
+            Mock Start-Sleep {}
+
+            Redo-CWAA -InstallerToken 'abc123' -Confirm:$false -ErrorAction SilentlyContinue
+
+            Should -Invoke Install-CWAA -Times 1 -Exactly -Scope It -ParameterFilter { -not $DisableMacLessAdapters }
         }
     }
 }
