@@ -61,6 +61,10 @@ BeforeDiscovery {
         'Out-File'      = @('NoNewline')
         'Set-Content'   = @('NoNewline')
         'Add-Content'   = @('NoNewline')
+        # These gained -LiteralPath in PowerShell 3.0. Use -Path, or .NET for paths that may hold wildcard characters.
+        'Get-Acl'       = @('LiteralPath')
+        'Set-Acl'       = @('LiteralPath')
+        'Rename-Item'   = @('LiteralPath')
     }
 
     # Example scripts are what gets pasted into a deployment tool, so they are held to the same rules.

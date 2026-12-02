@@ -6,8 +6,8 @@
 
 .DESCRIPTION
     Tests ConvertTo/From-CWAASecurity edge cases, Test-CWAADownloadIntegrity,
-    Remove-CWAAFolderRecursive, Resolve-CWAAServer, Wait-CWAACondition,
-    Test-CWAADotNetPrerequisite, Invoke-CWAAMsiInstaller, Test-CWAAUrlAvailable, Get-CWAARelaunchArgument, Invoke-CWAANativeRelaunch, and Expand-CWAAZipFile using Pester mocks.
+    Remove-CWAAFolderRecursive, Clear-CWAAAgentFolder, Resolve-CWAAServer, Wait-CWAACondition,
+    Test-CWAADotNetPrerequisite, Invoke-CWAAMsiInstaller, Invoke-CWAAInstallerDownload, Test-CWAAUrlAvailable, Get-CWAARelaunchArgument, Invoke-CWAANativeRelaunch, and Expand-CWAAZipFile using Pester mocks.
 
     Supports dual-mode testing via $env:CWAA_TEST_LOAD_METHOD.
 
@@ -147,6 +147,118 @@ Describe 'ConvertFrom-CWAASecurity additional edge cases' {
 # Private Helper Functions
 # =============================================================================
 
+Describe 'Invoke-CWAAInstallerDownload' {
+
+    BeforeAll {
+        # Fake WebClient whose DownloadFile writes files of the sizes in -Sizes (KB; -1 = throw a
+        # WebException). Each call takes the next size; the last size repeats.
+        $script:NewFakeWebClient = {
+            param([int[]]$Sizes)
+            $client = New-Object PSObject
+            $client | Add-Member -MemberType NoteProperty -Name Calls -Value 0
+            $client | Add-Member -MemberType NoteProperty -Name Sizes -Value $Sizes
+            $client | Add-Member -MemberType ScriptMethod -Name DownloadFile -Value {
+                param($Url, $Path)
+                $sizes = $this.Sizes
+                $sizeKB = $sizes[[Math]::Min($this.Calls, $sizes.Count - 1)]
+                $this.Calls++
+                if ($sizeKB -lt 0) { throw (New-Object System.Net.WebException 'The remote server returned an error: (503) Server Unavailable.') }
+                [System.IO.File]::WriteAllBytes($Path, (New-Object byte[] ($sizeKB * 1024)))
+            }
+            $client
+        }
+    }
+
+    BeforeEach {
+        $script:downloadFile = Join-Path $env:TEMP "CWAADownloadTest-$([guid]::NewGuid().ToString('N')).msi"
+        $script:savedWebClient = InModuleScope 'ConnectWiseAutomateAgent' { $Script:LTServiceNetWebClient }
+    }
+
+    AfterEach {
+        Remove-Item $script:downloadFile -Force -ErrorAction SilentlyContinue
+        InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ Saved = $script:savedWebClient } {
+            param($Saved)
+            $Script:LTServiceNetWebClient = $Saved
+        }
+    }
+
+    Context 'when the first download is complete' {
+        It 'returns $true after one download' {
+            $calls = InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ Path = $script:downloadFile; Factory = $script:NewFakeWebClient } {
+                param($Path, $Factory)
+                Mock Start-Sleep {}
+                $Script:LTServiceNetWebClient = & $Factory -Sizes @(1300)
+                $ok = Invoke-CWAAInstallerDownload -Url 'https://automate.example.com/x' -Path $Path -FileName 'Agent_Install.msi'
+                [PSCustomObject]@{ Ok = $ok; Calls = $Script:LTServiceNetWebClient.Calls }
+            }
+            $calls.Ok | Should -Be $true
+            $calls.Calls | Should -Be 1
+        }
+    }
+
+    Context 'when the server returns an empty file once' {
+        It 'retries and returns $true' {
+            $calls = InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ Path = $script:downloadFile; Factory = $script:NewFakeWebClient } {
+                param($Path, $Factory)
+                Mock Start-Sleep {}
+                $Script:LTServiceNetWebClient = & $Factory -Sizes @(0, 1300)
+                $ok = Invoke-CWAAInstallerDownload -Url 'https://automate.example.com/x' -Path $Path -FileName 'Agent_Install.msi' -WarningAction SilentlyContinue
+                [PSCustomObject]@{ Ok = $ok; Calls = $Script:LTServiceNetWebClient.Calls }
+            }
+            $calls.Ok | Should -Be $true
+            $calls.Calls | Should -Be 2
+            Test-Path $script:downloadFile | Should -Be $true
+        }
+    }
+
+    Context 'when a download attempt throws' {
+        It 'retries and returns $true' {
+            $calls = InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ Path = $script:downloadFile; Factory = $script:NewFakeWebClient } {
+                param($Path, $Factory)
+                Mock Start-Sleep {}
+                $Script:LTServiceNetWebClient = & $Factory -Sizes @(-1, 1300)
+                $ok = Invoke-CWAAInstallerDownload -Url 'https://automate.example.com/x' -Path $Path -FileName 'Agent_Install.msi' -WarningAction SilentlyContinue
+                [PSCustomObject]@{ Ok = $ok; Calls = $Script:LTServiceNetWebClient.Calls }
+            }
+            $calls.Ok | Should -Be $true
+            $calls.Calls | Should -Be 2
+        }
+    }
+
+    Context 'when every download is empty' {
+        It 'returns $false after MaxAttempts and leaves no file' {
+            $calls = InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ Path = $script:downloadFile; Factory = $script:NewFakeWebClient } {
+                param($Path, $Factory)
+                Mock Start-Sleep {}
+                $Script:LTServiceNetWebClient = & $Factory -Sizes @(0)
+                $ok = Invoke-CWAAInstallerDownload -Url 'https://automate.example.com/x' -Path $Path -FileName 'Agent_Install.msi' -MaxAttempts 3 -WarningAction SilentlyContinue
+                [PSCustomObject]@{ Ok = $ok; Calls = $Script:LTServiceNetWebClient.Calls }
+            }
+            $calls.Ok | Should -Be $false
+            $calls.Calls | Should -Be 3
+            Test-Path $script:downloadFile | Should -Be $false
+        }
+    }
+
+    Context 'when every download throws' {
+        It 'returns $false without throwing and warns with the download error' {
+            $result = InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ Path = $script:downloadFile; Factory = $script:NewFakeWebClient } {
+                param($Path, $Factory)
+                Mock Start-Sleep {}
+                Mock Write-Warning {}
+                $Script:LTServiceNetWebClient = & $Factory -Sizes @(-1)
+                $ok = Invoke-CWAAInstallerDownload -Url 'https://automate.example.com/x' -Path $Path -FileName 'Agent_Install.msi' -MaxAttempts 2
+                [PSCustomObject]@{ Ok = $ok; Calls = $Script:LTServiceNetWebClient.Calls }
+            }
+            $result.Ok | Should -Be $false
+            $result.Calls | Should -Be 2
+            InModuleScope 'ConnectWiseAutomateAgent' {
+                Should -Invoke Write-Warning -Times 2 -Exactly -ParameterFilter { $Message -like '*503*' }
+            }
+        }
+    }
+}
+
 Describe 'Test-CWAADownloadIntegrity' {
 
     Context 'when file exists and exceeds minimum size' {
@@ -261,6 +373,66 @@ Describe 'Remove-CWAAFolderRecursive' {
         }
     }
 
+    Context 'when the folder contains links (junctions)' {
+
+        BeforeEach {
+            $script:linkTestRoot = Join-Path $env:TEMP "CWAALinkTest-$([guid]::NewGuid().ToString('N'))"
+            $script:linkTarget = Join-Path $script:linkTestRoot 'ProtectedTarget'
+            $script:linkFolder = Join-Path $script:linkTestRoot '_ltupdate'
+            New-Item -Path (Join-Path $script:linkTarget 'Nested') -ItemType Directory -Force | Out-Null
+            Set-Content -Path (Join-Path $script:linkTarget 'important.txt') -Value 'keep me'
+            Set-Content -Path (Join-Path $script:linkTarget 'Nested\important2.txt') -Value 'keep me too'
+            New-Item -Path (Join-Path $script:linkFolder 'Sub') -ItemType Directory -Force | Out-Null
+            Set-Content -Path (Join-Path $script:linkFolder 'Sub\agent.txt') -Value 'agent file'
+        }
+
+        AfterEach {
+            Get-ChildItem -LiteralPath $script:linkTestRoot -Recurse -Force -ErrorAction SilentlyContinue |
+                Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint } |
+                ForEach-Object { [IO.Directory]::Delete($_.FullName) }
+            Remove-Item -Path $script:linkTestRoot -Recurse -Force -ErrorAction SilentlyContinue
+        }
+
+        It 'removes a junction inside the folder without deleting the junction target' {
+            New-Item -ItemType Junction -Path (Join-Path $script:linkFolder 'Sub\Planted') -Target $script:linkTarget | Out-Null
+
+            InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = $script:linkFolder } {
+                param($TestPath)
+                Remove-CWAAFolderRecursive -Path $TestPath -Confirm:$false
+            }
+
+            Test-Path $script:linkFolder | Should -BeFalse
+            Test-Path (Join-Path $script:linkTarget 'important.txt') | Should -BeTrue
+            Test-Path (Join-Path $script:linkTarget 'Nested\important2.txt') | Should -BeTrue
+        }
+
+        It 'removes only the link when the folder itself is a junction' {
+            Remove-Item -Path $script:linkFolder -Recurse -Force
+            New-Item -ItemType Junction -Path $script:linkFolder -Target $script:linkTarget | Out-Null
+
+            InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = $script:linkFolder } {
+                param($TestPath)
+                Remove-CWAAFolderRecursive -Path $TestPath -Confirm:$false
+            }
+
+            Test-Path $script:linkFolder | Should -BeFalse
+            Test-Path (Join-Path $script:linkTarget 'important.txt') | Should -BeTrue
+            Test-Path (Join-Path $script:linkTarget 'Nested\important2.txt') | Should -BeTrue
+        }
+
+        It 'removes read-only files' {
+            $readOnlyFile = Join-Path $script:linkFolder 'Sub\agent.txt'
+            Set-ItemProperty -Path $readOnlyFile -Name IsReadOnly -Value $true
+
+            InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = $script:linkFolder } {
+                param($TestPath)
+                Remove-CWAAFolderRecursive -Path $TestPath -Confirm:$false
+            }
+
+            Test-Path $script:linkFolder | Should -BeFalse
+        }
+    }
+
     Context 'when folder does not exist' {
         It 'completes without error' {
             {
@@ -284,6 +456,245 @@ Describe 'Remove-CWAAFolderRecursive' {
                 $exists
             }
             $result | Should -Be $true
+        }
+    }
+}
+
+# -----------------------------------------------------------------------------
+
+Describe 'Clear-CWAAAgentFolder' {
+
+    BeforeEach {
+        $script:clearTestParent = Join-Path $env:TEMP "CWAAClearTest-$([guid]::NewGuid().ToString('N'))"
+        $script:clearTestPath = Join-Path $script:clearTestParent 'LTSVC'
+        New-Item -Path $script:clearTestPath -ItemType Directory -Force | Out-Null
+        Set-Content -Path (Join-Path $script:clearTestPath 'file.txt') -Value 'test'
+        # The retry before a rename waits a few seconds; skip the wait in tests
+        Mock Start-Sleep {} -ModuleName 'ConnectWiseAutomateAgent'
+    }
+
+    AfterEach {
+        Remove-Item -Path $script:clearTestParent -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    Context 'when the folder can be deleted' {
+        It 'removes it and does not rename anything' {
+            $result = InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = $script:clearTestPath } {
+                param($TestPath)
+                Mock Write-CWAAEventLog {}
+                Clear-CWAAAgentFolder -Path $TestPath -Confirm:$false -WarningAction SilentlyContinue
+            }
+            Test-Path $script:clearTestPath | Should -BeFalse
+            $result.Removed | Should -BeTrue
+            $result.RenamedTo | Should -BeNullOrEmpty
+            @(Get-ChildItem $script:clearTestParent).Count | Should -Be 0
+        }
+    }
+
+    Context 'when the folder cannot be deleted' {
+        It 'retries the delete once, then renames it to NAME.old-TIMESTAMP and logs event 1013' {
+            $result = InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = $script:clearTestPath } {
+                param($TestPath)
+                Mock Remove-CWAAFolderRecursive {}
+                Mock Write-CWAAEventLog {}
+                $output = Clear-CWAAAgentFolder -Path $TestPath -Confirm:$false -WarningAction SilentlyContinue
+                Should -Invoke Remove-CWAAFolderRecursive -Times 2 -Exactly -Scope It
+                Should -Invoke Write-CWAAEventLog -Times 1 -Exactly -Scope It -ParameterFilter { $EventId -eq 1013 }
+                $output
+            }
+            Test-Path $script:clearTestPath | Should -BeFalse
+            $result.Removed | Should -BeFalse
+            $result.RenamedTo | Should -Match '\\LTSVC\.old-\d{14}$'
+            Test-Path $result.RenamedTo | Should -BeTrue
+        }
+
+        It 'renames correctly when the path has a trailing backslash' {
+            $result = InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = "$($script:clearTestPath)\" } {
+                param($TestPath)
+                Mock Remove-CWAAFolderRecursive {}
+                Mock Write-CWAAEventLog {}
+                Clear-CWAAAgentFolder -Path $TestPath -Confirm:$false -WarningAction SilentlyContinue
+            }
+            Test-Path $script:clearTestPath | Should -BeFalse
+            $result.RenamedTo | Should -Match '\\LTSVC\.old-\d{14}$'
+            Test-Path $result.RenamedTo | Should -BeTrue
+        }
+
+        It 'warns that the folder was renamed' {
+            InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = $script:clearTestPath } {
+                param($TestPath)
+                Mock Remove-CWAAFolderRecursive {}
+                Mock Write-CWAAEventLog {}
+                $null = Clear-CWAAAgentFolder -Path $TestPath -Confirm:$false -WarningAction SilentlyContinue -WarningVariable renameWarning
+                "$renameWarning" | Should -Match 'renamed it to'
+            }
+        }
+    }
+
+    Context 'when the first delete fails and the retry succeeds' {
+        It 'waits the configured delay, removes the folder and does not rename it' {
+            $result = InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = $script:clearTestPath } {
+                param($TestPath)
+                $script:clearTestRemoveCalls = 0
+                Mock Remove-CWAAFolderRecursive {
+                    $script:clearTestRemoveCalls++
+                    if ($script:clearTestRemoveCalls -ge 2) { Remove-Item -LiteralPath $Path -Recurse -Force }
+                }
+                Mock Write-CWAAEventLog {}
+                Mock Start-Sleep {}
+                $output = Clear-CWAAAgentFolder -Path $TestPath -Confirm:$false -WarningAction SilentlyContinue
+                Should -Invoke Remove-CWAAFolderRecursive -Times 2 -Exactly -Scope It
+                Should -Invoke Start-Sleep -Times 1 -Exactly -Scope It -ParameterFilter { $Seconds -eq $Script:CWAAFolderRemoveRetryDelaySeconds }
+                Should -Invoke Write-CWAAEventLog -Times 0 -Scope It
+                $output
+            }
+            Test-Path $script:clearTestPath | Should -BeFalse
+            $result.Removed | Should -BeTrue
+            $result.RenamedTo | Should -BeNullOrEmpty
+            @(Get-ChildItem $script:clearTestParent).Count | Should -Be 0
+        }
+    }
+
+    Context 'when Windows has file operations scheduled under the folder for the next reboot' {
+        It 'does not rename the folder and warns to reboot (<Case>)' -TestCases @(
+            @{ Case = 'plain delete entry'; Entry = '\??\{0}\LTSvc.exe'; PathSuffix = '' }
+            @{ Case = 'replace-existing (!) entry'; Entry = '!\??\{0}\LTSvc.exe'; PathSuffix = '' }
+            @{ Case = 'path with a trailing backslash'; Entry = '\??\{0}\LTSvc.exe'; PathSuffix = '\' }
+            @{ Case = 'the folder itself'; Entry = '\??\{0}'; PathSuffix = '' }
+            @{ Case = 'numbered (*1) entry'; Entry = '*1\??\{0}\LTSvc.exe'; PathSuffix = '' }
+            @{ Case = 'numbered replace (*2!) entry'; Entry = '*2!\??\{0}\LTSvc.exe'; PathSuffix = '' }
+        ) {
+            param($Case, $Entry, $PathSuffix)
+            $pending = @(($Entry -f $script:clearTestPath), '', '\??\C:\Other\file.dll', '')
+            $result = InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = ($script:clearTestPath + $PathSuffix); Pending = $pending } {
+                param($TestPath, $Pending)
+                Mock Remove-CWAAFolderRecursive {}
+                Mock Write-CWAAEventLog {}
+                Mock Get-ItemProperty -ParameterFilter { $Name -eq 'PendingFileRenameOperations' } {
+                    New-Object PSObject -Property @{ PendingFileRenameOperations = $Pending }
+                }.GetNewClosure()
+                Mock Get-ItemProperty -ParameterFilter { $Name -eq 'PendingFileRenameOperations2' } {}
+                $output = Clear-CWAAAgentFolder -Path $TestPath -Confirm:$false -WarningAction SilentlyContinue -WarningVariable renameWarning
+                "$renameWarning" | Should -Match 'did not rename'
+                "$renameWarning" | Should -Match 'LTSvc\.exe|LTSVC'
+                "$renameWarning" | Should -Not -Match 'Other'
+                Should -Invoke Write-CWAAEventLog -Times 0 -Scope It
+                $output
+            }
+            Test-Path $script:clearTestPath | Should -BeTrue
+            $result.Removed | Should -BeFalse
+            $result.RenamedTo | Should -BeNullOrEmpty
+        }
+
+        It 'does not rename the folder when the entry is in PendingFileRenameOperations2' {
+            $pending = @("\??\$($script:clearTestPath)\LTSvc.exe", '')
+            $result = InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = $script:clearTestPath; Pending = $pending } {
+                param($TestPath, $Pending)
+                Mock Remove-CWAAFolderRecursive {}
+                Mock Write-CWAAEventLog {}
+                Mock Get-ItemProperty -ParameterFilter { $Name -eq 'PendingFileRenameOperations' } {}
+                Mock Get-ItemProperty -ParameterFilter { $Name -eq 'PendingFileRenameOperations2' } {
+                    New-Object PSObject -Property @{ PendingFileRenameOperations2 = $Pending }
+                }.GetNewClosure()
+                $output = Clear-CWAAAgentFolder -Path $TestPath -Confirm:$false -WarningAction SilentlyContinue -WarningVariable renameWarning
+                "$renameWarning" | Should -Match 'did not rename'
+                $output
+            }
+            Test-Path $script:clearTestPath | Should -BeTrue
+            $result.RenamedTo | Should -BeNullOrEmpty
+        }
+
+        It 'still renames when the only pending entries are elsewhere or on a look-alike path' {
+            $pending = @("\??\$($script:clearTestPath)X\file.dll", '', '\??\C:\Other\file.dll', '')
+            $result = InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = $script:clearTestPath; Pending = $pending } {
+                param($TestPath, $Pending)
+                Mock Remove-CWAAFolderRecursive {}
+                Mock Write-CWAAEventLog {}
+                Mock Get-ItemProperty -ParameterFilter { $Name -eq 'PendingFileRenameOperations' } {
+                    New-Object PSObject -Property @{ PendingFileRenameOperations = $Pending }
+                }.GetNewClosure()
+                Mock Get-ItemProperty -ParameterFilter { $Name -eq 'PendingFileRenameOperations2' } {}
+                Clear-CWAAAgentFolder -Path $TestPath -Confirm:$false -WarningAction SilentlyContinue
+            }
+            $result.RenamedTo | Should -Match '\\LTSVC\.old-\d{14}$'
+        }
+    }
+    Context 'when the rename fails' {
+        It 'warns and returns without throwing' {
+            $result = InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = $script:clearTestPath } {
+                param($TestPath)
+                Mock Remove-CWAAFolderRecursive {}
+                Mock Write-CWAAEventLog {}
+                Mock Rename-Item { throw 'Access is denied.' }
+                $output = Clear-CWAAAgentFolder -Path $TestPath -Confirm:$false -WarningAction SilentlyContinue -WarningVariable renameWarning
+                "$renameWarning" | Should -Match 'Access is denied'
+                Should -Invoke Write-CWAAEventLog -Times 0 -Scope It
+                $output
+            }
+            $result.Removed | Should -BeFalse
+            $result.RenamedTo | Should -BeNullOrEmpty
+            Test-Path $script:clearTestPath | Should -BeTrue
+        }
+    }
+
+    Context 'when the folder does not exist' {
+        It 'does nothing and reports it as removed' {
+            $result = InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = (Join-Path $script:clearTestParent 'Missing') } {
+                param($TestPath)
+                Mock Remove-CWAAFolderRecursive {}
+                Clear-CWAAAgentFolder -Path $TestPath -Confirm:$false
+                Should -Invoke Remove-CWAAFolderRecursive -Times 0 -Scope It
+            }
+            $result.Removed | Should -BeTrue
+        }
+    }
+
+    Context 'when called with -WhatIf' {
+        It 'neither deletes nor renames the folder, and does not attempt a rename' {
+            InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = $script:clearTestPath } {
+                param($TestPath)
+                Mock Write-CWAAEventLog {}
+                Mock Rename-Item {}
+                Mock Start-Sleep {}
+                $null = Clear-CWAAAgentFolder -Path $TestPath -WhatIf -Confirm:$false
+                Should -Invoke Rename-Item -Times 0 -Scope It
+                Should -Invoke Start-Sleep -Times 0 -Scope It
+            }
+            Test-Path $script:clearTestPath | Should -BeTrue
+            @(Get-ChildItem $script:clearTestParent).Count | Should -Be 1
+        }
+    }
+
+    Context 'when folders renamed by an earlier run exist' {
+        It 'removes exact NAME.old-TIMESTAMP folders and leaves look-alikes alone' {
+            $keep = @('LTSVC.old-backup', 'LTSVCX.old-20260101120000', 'LTSVC.old-2026010112000', 'Other')
+            New-Item -Path (Join-Path $script:clearTestParent 'LTSVC.old-20260101120000') -ItemType Directory -Force | Out-Null
+            New-Item -Path (Join-Path $script:clearTestParent 'ltsvc.old-20260202120000\sub') -ItemType Directory -Force | Out-Null
+            foreach ($name in $keep) { New-Item -Path (Join-Path $script:clearTestParent $name) -ItemType Directory -Force | Out-Null }
+            Set-Content -Path (Join-Path $script:clearTestParent 'LTSVC.old-20260303120000') -Value 'a file, not a folder'
+
+            InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = $script:clearTestPath } {
+                param($TestPath)
+                Mock Write-CWAAEventLog {}
+                $null = Clear-CWAAAgentFolder -Path $TestPath -Confirm:$false -WarningAction SilentlyContinue
+            }
+
+            Test-Path (Join-Path $script:clearTestParent 'LTSVC.old-20260101120000') | Should -BeFalse
+            Test-Path (Join-Path $script:clearTestParent 'ltsvc.old-20260202120000') | Should -BeFalse
+            foreach ($name in $keep) { Test-Path (Join-Path $script:clearTestParent $name) | Should -BeTrue -Because "'$name' does not match the exact pattern" }
+            Test-Path (Join-Path $script:clearTestParent 'LTSVC.old-20260303120000') -PathType Leaf | Should -BeTrue
+        }
+
+        It 'removes them even when the agent folder itself is already gone' {
+            Remove-Item -Path $script:clearTestPath -Recurse -Force
+            New-Item -Path (Join-Path $script:clearTestParent 'LTSVC.old-20260101120000') -ItemType Directory -Force | Out-Null
+
+            InModuleScope 'ConnectWiseAutomateAgent' -Parameters @{ TestPath = $script:clearTestPath } {
+                param($TestPath)
+                $null = Clear-CWAAAgentFolder -Path $TestPath -Confirm:$false
+            }
+
+            Test-Path (Join-Path $script:clearTestParent 'LTSVC.old-20260101120000') | Should -BeFalse
         }
     }
 }
@@ -552,9 +963,11 @@ Describe 'Invoke-CWAAMsiInstaller' {
                 $script:msiCallCount = 0
                 Mock Start-Process {
                     $script:msiCallCount++
+                    [PSCustomObject]@{ ExitCode = 0 }
                 }
                 Mock Start-Sleep {}
-                # First call returns 0 (pre-install check), second call returns 1 (post-install)
+                Mock Wait-CWAACondition { & $Condition }
+                # First call returns nothing (pre-install check), later calls find the service
                 $script:getServiceCallCount = 0
                 Mock Get-Service {
                     $script:getServiceCallCount++
@@ -568,36 +981,73 @@ Describe 'Invoke-CWAAMsiInstaller' {
         }
     }
 
-    Context 'when service starts on retry' {
-        It 'returns $true after retrying' {
+    Context 'when the service registers a few seconds after msiexec returns' {
+        It 'waits for the service instead of warning or rerunning msiexec' {
             $result = InModuleScope 'ConnectWiseAutomateAgent' {
-                Mock Start-Process {}
+                Mock Start-Process { [PSCustomObject]@{ ExitCode = 0 } }
                 Mock Start-Sleep {}
-                Mock Wait-CWAACondition { $false }
-                # Service not present for first 4 calls (2 attempts x 2 checks each), then present
-                $script:svcCounter = 0
-                Mock Get-Service {
-                    $script:svcCounter++
-                    if ($script:svcCounter -ge 5) {
-                        [PSCustomObject]@{ Name = 'LTService'; Status = 'Running' }
-                    }
+                Mock Write-Warning {}
+                # Service missing right after msiexec returns; the post-install poll finds it
+                Mock Wait-CWAACondition { $true }
+                Mock Get-Service {}
+                Invoke-CWAAMsiInstaller -InstallerArguments '/i "test.msi" /qn' -MaxAttempts 3 -RetryDelaySeconds 30 -Confirm:$false
+            }
+            $result | Should -Be $true
+            InModuleScope 'ConnectWiseAutomateAgent' {
+                Should -Invoke Start-Process -Times 1 -Exactly
+                Should -Invoke Write-Warning -Times 0 -Exactly
+                Should -Invoke Wait-CWAACondition -Times 1 -Exactly -ParameterFilter { $TimeoutSeconds -eq 30 }
+            }
+        }
+    }
+
+    Context 'when service starts on retry' {
+        It 'returns $true after retrying and warns with the msiexec exit code' {
+            $result = InModuleScope 'ConnectWiseAutomateAgent' {
+                Mock Start-Process { [PSCustomObject]@{ ExitCode = 1618 } }
+                Mock Start-Sleep {}
+                Mock Write-Warning {}
+                $script:pollCount = 0
+                Mock Wait-CWAACondition {
+                    $script:pollCount++
+                    $script:pollCount -ge 2
                 }
+                Mock Get-Service {}
                 Invoke-CWAAMsiInstaller -InstallerArguments '/i "test.msi" /qn' -MaxAttempts 3 -RetryDelaySeconds 1 -Confirm:$false
             }
             $result | Should -Be $true
+            InModuleScope 'ConnectWiseAutomateAgent' {
+                Should -Invoke Start-Process -Times 2 -Exactly
+                Should -Invoke Write-Warning -Times 1 -Exactly -ParameterFilter { $Message -like '*1618*another installation*' }
+            }
         }
     }
 
     Context 'when service never starts' {
         It 'returns $false after max attempts' {
             $result = InModuleScope 'ConnectWiseAutomateAgent' {
-                Mock Start-Process {}
+                Mock Start-Process { [PSCustomObject]@{ ExitCode = 1603 } }
                 Mock Start-Sleep {}
+                Mock Write-Warning {}
                 Mock Wait-CWAACondition { $false }
                 Mock Get-Service {}
                 Invoke-CWAAMsiInstaller -InstallerArguments '/i "test.msi" /qn' -MaxAttempts 2 -RetryDelaySeconds 1 -Confirm:$false -ErrorAction SilentlyContinue
             }
             $result | Should -Be $false
+        }
+
+        It 'reports the last msiexec exit code and the MSI log path' {
+            $err = InModuleScope 'ConnectWiseAutomateAgent' {
+                Mock Start-Process { [PSCustomObject]@{ ExitCode = 1603 } }
+                Mock Start-Sleep {}
+                Mock Write-Warning {}
+                Mock Wait-CWAACondition { $false }
+                Mock Get-Service {}
+                $null = Invoke-CWAAMsiInstaller -InstallerArguments '/i "test.msi" /qn' -LogPath 'C:\Windows\Temp\LabTech\Agent_Install.log' -MaxAttempts 2 -RetryDelaySeconds 1 -Confirm:$false -ErrorAction SilentlyContinue -ErrorVariable installErr
+                $installErr
+            }
+            "$err" | Should -BeLike '*1603*'
+            "$err" | Should -BeLike '*C:\Windows\Temp\LabTech\Agent_Install.log*'
         }
     }
 
