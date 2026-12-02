@@ -27,11 +27,11 @@
         [ScriptBlock]$Condition,
 
         [Parameter(Mandatory = $True)]
-        [ValidateRange(1, [int]::MaxValue)]
+        [ValidateRange(1, 2147483647)]
         [int]$TimeoutSeconds,
 
         [Parameter()]
-        [ValidateRange(1, [int]::MaxValue)]
+        [ValidateRange(1, 2147483647)]
         [int]$IntervalSeconds = 5,
 
         [Parameter()]
